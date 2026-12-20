@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata in this file."
+title: Mt. Rainier Avalanche Simulator
+type: software
+authors:
+  - family-names: Duran
+    given-names: Matt
+abstract: "A depth-averaged Voellmy avalanche solver in Python and WebGPU, run from 10,668 slopes on Mount Rainier."
+repository-code: "https://github.com/Graph-Theory-Labs/AvalancheStudy"
+url: "https://graphtheorylabs.com/lab/avalanche/"
+license: MIT
+version: "0.1.0"
+references:
+  - type: article
+    authors:
+      - family-names: Bühler
+        given-names: Yves
+      - name: "and others"
+    title: "Automated snow avalanche release area delineation – validation of existing algorithms and proposition of a new object-based approach for large-scale hazard indication mapping"
+    journal: "Natural Hazards and Earth System Sciences"
+    volume: 18
+    start: "3235"
+    year: 2018
+    doi: "10.5194/nhess-18-3235-2018"

@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mt. Rainier Avalanche Simulator</title>
+<meta name="description" content="A study on avalanches on Mt. Rainier. Tap a slope and my avalanche solver lets a slab go from it, live, on your graphics card.">
+<link rel="canonical" href="https://mattduran.dev/avalanche/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Mt. Rainier Avalanche Simulator">
+<meta property="og:description" content="A study on avalanches on Mt. Rainier. Tap a slope and my avalanche solver lets a slab go from it, live, on your graphics card.">
+<meta property="og:url" content="https://mattduran.dev/avalanche/">
+<meta property="og:site_name" content="Matt Duran">
+<meta property="og:image" content="https://mattduran.dev/avalanche/og.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="2400">
+<meta property="og:image:height" content="1260">
+<meta property="og:image:alt" content="The billowing powder cloud of an avalanche running down a snowy slope on Mount Rainier, with a rocky peak beyond.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://mattduran.dev/avalanche/og.jpg">
+<meta name="twitter:image:alt" content="The billowing powder cloud of an avalanche running down a snowy slope on Mount Rainier, with a rocky peak beyond.">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebApplication","@id":"https://mattduran.dev/avalanche/#app","name":"Mt. Rainier Avalanche Simulator","url":"https://mattduran.dev/avalanche/","description":"A study on avalanches on Mt. Rainier. Tap a slope and my avalanche solver lets a slab go from it, live, on your graphics card.","image":"https://mattduran.dev/avalanche/og.jpg","applicationCategory":"EducationalApplication","operatingSystem":"Any","browserRequirements":"Requires WebGPU","isAccessibleForFree":true,"inLanguage":"en","author":{"@id":"https://mattduran.dev/#person"}},{"@type":"Person","@id":"https://mattduran.dev/#person","name":"Matt Duran","url":"https://mattduran.dev"}]}</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-scene="rainier">
+<canvas id="view" aria-label="A 3D view of the terrain; tap a shaded slope to let it go"></canvas>
+<div id="summit" class="place">Columbia Crest</div>
+
+<div id="bar">
+<header id="title">
+  <h1>Mt. Rainier Avalanche Simulator</h1>
+  <p class="sub">Tap a slope and my avalanche solver lets a slab go from it, live, on your graphics card.</p>
+  <p class="caveat">A study on avalanches on Mt. Rainier · <a href="about.txt" target="_blank" rel="noopener">About</a></p>
+</header>
+
+<nav id="top">
+  <label class="vh" for="scene">Terrain</label>
+  <select id="scene">
+    <option value="rainier">Mount Rainier</option>
+    <option value="ingraham">Ingraham Direct, 5 June 2010</option>
+    <option value="cone">Made-up slopes: a cone</option>
+    <option value="gully">Made-up slopes: a gully onto a flat</option>
+  </select>
+</nav>
+</div>
+
+<p id="hint">Tap any shaded slope to let it go.</p>
+
+<section id="panel">
+  <button id="panel-toggle" type="button" aria-label="Show or hide the settings">Settings</button>
+  <div class="runline">
+    <button id="play" type="button">▶ Play</button>
+    <button id="skip" type="button">Skip to the end</button>
+    <label>Speed
+      <select id="speed">
+        <option value="1">1×</option>
+        <option value="2">2×</option>
+        <option value="4" selected>4×</option>
+        <option value="8">8×</option>
+        <option value="16">16×</option>
+      </select>
+    </label>
+    <label>View
+      <select id="color">
+        <option value="0">realistic</option>
+        <option value="1">flow speed</option>
+        <option value="2">flow thickness</option>
+      </select>
+    </label>
+    <label class="check follow"><input id="follow" type="checkbox" checked> Follow it</label>
+    <label class="check"><input id="sound" type="checkbox" checked> Sound</label>
+    <span id="clock"></span>
+  </div>
+  <p id="live"></p>
+  <p id="status"></p>
+  <p id="slope"></p>
+  <div id="results"></div>
+  <div class="sliders">
+    <label><span>Slab thickness <b id="depth-v"></b></span><input id="depth" type="range" min="0.3" max="2" step="0.1" value="1"></label>
+    <label class="disc-only"><span>Slab radius <b id="radius-v"></b></span><input id="radius" type="range" min="20" max="150" step="5" value="60"></label>
+    <label class="check"><input id="table" type="checkbox" checked> Published Swiss friction for the slab's size</label>
+    <label><span>Dry friction μ <b id="mu-v"></b></span><input id="mu" type="range" min="0.1" max="0.45" step="0.005" value="0.26"></label>
+    <label><span>Speed-squared friction ξ <b id="xi-v"></b></span><input id="xi" type="range" min="500" max="4000" step="50" value="2000"></label>
+    <label><span>Cohesion <b id="coh-v"></b></span><input id="coh" type="range" min="0" max="300" step="10" value="50"></label>
+    <button id="reset" type="button">Back to the atlas settings</button>
+    <div class="look">
+      <label><span>Time of day, 1 April <b id="sun-v"></b></span><input id="sun" type="range" min="6.5" max="18" step="0.25" value="9"></label>
+      <label class="check"><input id="cloud" type="checkbox" checked> Model Based Powder Cloud</label>
+    </div>
+  </div>
+</section>
+
+<div id="toast" role="status"></div>
+
+<div id="loader"><div class="spin"></div><p id="loader-msg">Starting</p></div>
+
+<div id="nogpu">
+  <div>
+    <h2>This needs WebGPU</h2>
+    <p>The avalanche runs on your graphics card through WebGPU. It works in Chrome and Edge on Windows, Mac, ChromeOS and Android 12 or later, in Safari 26 or later on Mac, iPhone and iPad, and in Firefox on Windows and Apple-silicon Macs.</p>
+  </div>
+</div>
+
+<script type="module" src="main.js"></script>
+</body>
+</html>

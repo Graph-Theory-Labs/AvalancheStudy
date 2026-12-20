@@ -1,0 +1,48 @@
+[project]
+name = "avalanche"
+version = "0.1.0"
+description = "A depth-averaged avalanche flow solver, run from every open slope on Mount Rainier"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Matt Duran" }]
+keywords = ["avalanche", "snow", "voellmy", "shallow flow", "finite volume", "webgpu"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy>=2.0",
+    "numba>=0.60",
+    "scipy>=1.13",
+    "scikit-image>=0.24",
+]
+
+[project.urls]
+Homepage = "https://graphtheorylabs.com/lab/avalanche/"
+Repository = "https://github.com/Graph-Theory-Labs/AvalancheStudy"
+Issues = "https://github.com/Graph-Theory-Labs/AvalancheStudy/issues"
+
+[project.scripts]
+avalanche = "avalanche.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8.3"]
+lidar = ["rasterio>=1.4"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/avalanche"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

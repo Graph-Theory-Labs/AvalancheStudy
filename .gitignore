@@ -1,0 +1,18 @@
+# Output of the Python commands
+/data/
+
+# The page: builds, and the checks' screenshots and numbers
+node_modules/
+/app/dist/
+/app/site/
+/app/checks/out*/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# macOS
+.DS_Store

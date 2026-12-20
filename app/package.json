@@ -1,0 +1,21 @@
+{
+  "name": "avalanche-app",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "./build.sh",
+    "build:site": "./site.sh",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@webgpu/types": "0.1.72",
+    "esbuild": "0.25.12",
+    "playwright": "1.64.1",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,193 @@
+{
+ "format": "avalanche-1",
+ "grid": {
+  "nx": 3062,
+  "ny": 3052,
+  "dx": 10.0,
+  "left": 579266.3015635555,
+  "top": 5204891.378066985,
+  "crs": "EPSG:32610",
+  "rows": "north to south"
+ },
+ "summit": {
+  "x": 15232.698436444509,
+  "y": 15327.378066984937,
+  "name": "Columbia Crest"
+ },
+ "overview": {
+  "file": "overview.bin.gz",
+  "nx": 1531,
+  "ny": 1526,
+  "dx": 20.0,
+  "unit": 0.1,
+  "coding": "planar predictor, uint16 modulo 2^16"
+ },
+ "labels": {
+  "file": "labels.bin.gz",
+  "nx": 3062,
+  "ny": 3052,
+  "coding": "uint16, byte planes split"
+ },
+ "far": {
+  "file": "far.bin.gz",
+  "nx": 556,
+  "ny": 556,
+  "dx": 180.0,
+  "u0": -34695.0,
+  "v0": -34685.0,
+  "coding": "int16 meters"
+ },
+ "landcover": {
+  "file": "landcover.bin.gz",
+  "nx": 1531,
+  "ny": 1526,
+  "planes": [
+   "canopy cover, 0 to 1",
+   "tree height, 0 to 50 m"
+  ],
+  "coding": "two uint8 planes on the overview grid"
+ },
+ "tiles": {
+  "size": 256,
+  "nx": 12,
+  "ny": 12,
+  "pattern": "z10/{ty}_{tx}.bin.gz",
+  "coding": "float32, byte planes split"
+ },
+ "slopes": {
+  "file": "slopes.bin.gz",
+  "count": 10668,
+  "fields": [
+   "box_r0",
+   "box_r1",
+   "box_c0",
+   "box_c1",
+   "x",
+   "y",
+   "z",
+   "zmin",
+   "zmax",
+   "slope",
+   "aspect",
+   "area_m2",
+   "cells",
+   "path_r0",
+   "path_r1",
+   "path_c0",
+   "path_c1",
+   "atlas_volume_m3",
+   "atlas_mu",
+   "atlas_xi",
+   "atlas_drop_m",
+   "atlas_reach_m",
+   "atlas_far_m",
+   "atlas_alpha_deg",
+   "atlas_max_speed",
+   "atlas_duration_s",
+   "atlas_steps",
+   "atlas_left",
+   "atlas_stopped",
+   "atlas_mass_kept",
+   "atlas_footprint_m2"
+  ],
+  "coding": "float32 [field][slope], byte planes split"
+ },
+ "atlas": {
+  "depth_m": 1.0,
+  "t_max_s": 600.0,
+  "stop_frac": 0.05,
+  "cohesion_pa": 50.0,
+  "frequent": [
+   [
+    5000.0,
+    0.29,
+    1500.0
+   ],
+   [
+    25000.0,
+    0.26,
+    2000.0
+   ],
+   [
+    60000.0,
+    0.225,
+    2500.0
+   ],
+   [
+    1e+30,
+    0.18,
+    3000.0
+   ]
+  ],
+  "curvature_sigma_m": 20.0,
+  "foot_min_m": 0.1
+ },
+ "cases": {
+  "ingraham2010": {
+   "title": "Ingraham Direct, 5 June 2010",
+   "dx": 5.0,
+   "left": 594021.8940437716,
+   "top": 5190575.95827352,
+   "nx": 640,
+   "ny": 640,
+   "crop_file": "cases/ingraham2010_z5.bin.gz",
+   "h0_file": "cases/ingraham2010_h0.bin.gz",
+   "h0_shape": [
+    65,
+    65
+   ],
+   "h0_origin_in_crop": [
+    288,
+    288
+   ],
+   "crown_in_crop": [
+    320,
+    320
+   ],
+   "crown_z": 3810.0,
+   "reported_toe_z": 3414.0,
+   "slab": {
+    "width_m": 140.0,
+    "length_m": 100.0,
+    "depth_m": 1.5,
+    "slope_at_crown_deg": 31.610078811645508,
+    "faces_deg": 107.033935546875,
+    "slab_mean_slope_deg": 33.9205207824707,
+    "slab_cells": 491.0,
+    "volume_m3": 22401.0078125,
+    "slab_bottom_z": 3755.19384765625
+   },
+   "friction": {
+    "mu": 0.26,
+    "xi": 2000.0,
+    "cohesion_pa": 50.0
+   },
+   "cpu_run": {
+    "setting": "published Swiss values, cohesion 50 Pa",
+    "mu": 0.26,
+    "xi": 2000.0,
+    "cohesion_pa": 50.0,
+    "toe_reached_z": 3379.122802734375,
+    "max_speed": 55.81552052271895,
+    "time_s": 60.708903147005984,
+    "stopped": 1.0,
+    "left": 0.0,
+    "debris_toe_z": 3379.746826171875,
+    "debris_lowest_tenth_z": 3407.233154296875,
+    "debris_middle_z": 3435.362548828125,
+    "debris_max_m": 2.7513153553009033,
+    "debris_share": 0.614410400390625,
+    "alpha_deg": 27.40585523372349
+   },
+   "source": "National Park Service account of 5 June 2010 (crown at 12,500 ft, debris to 11,200 ft). The slab's position and length and the 5 m winter surface are assumptions (src/avalanche/ingraham.py, scripts/winter_surface.py)."
+  }
+ },
+ "credits": [
+  "Terrain: USGS 3D Elevation Program, 1/3 arc-second, resampled to 10 m (public domain).",
+  "The 2010 case's 5 m winter surface: built from Washington Geological Survey (Washington Department of Natural Resources) lidar, Rainier Wali 2022, dataset 1693.",
+  "Release areas, flow solver and stored results: this repository (src/avalanche/).",
+  "Friction: the published Swiss values (Bühler and others 2018, 2022).",
+  "Distant terrain: produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.",
+  "Forest: canopy cover and tree height from ESA WorldCover 2021 and from Meta and WRI's global canopy height (both CC BY 4.0)."
+ ]
+}

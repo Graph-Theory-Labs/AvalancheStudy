@@ -1,0 +1,25 @@
+﻿Data
+----
+
+- Terrain: USGS 3D Elevation Program, 1/3 arc-second, resampled to 10 m
+  (public domain).
+
+- Distant terrain: produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014
+  and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by
+  the European Union and ESA; all rights reserved.
+
+- The 2010 re-run's 5 m winter surface: built from Washington Geological
+  Survey (Washington Department of Natural Resources), Rainier Wali 2022
+  project [lidar data], dataset 1693 [accessed Sep. 9, 2026, at
+  https://lidarportal.dnr.wa.gov].
+
+- Release areas, the flow solver and the atlas: my avalanche study.
+
+- Friction: the published Swiss values (Bühler and others 2018, 2022).
+
+- Forest: ESA WorldCover 2021, © ESA WorldCover project 2021 / Contains
+  modified Copernicus Sentinel data (2021) processed by ESA WorldCover
+  consortium; and Meta and World Resources Institute (WRI) - 2024, High
+  Resolution Canopy Height Maps (CHM), source imagery for CHM © 2016 Maxar.
+  Both CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), resampled
+  here to canopy cover and tree height.
