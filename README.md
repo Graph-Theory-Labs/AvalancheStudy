@@ -8,7 +8,7 @@ This repository contains the Python solver, the results of one simulated avalanc
 
 ![A powder avalanche in the simulator, running down a snow slope on Mount Rainier](app/public/og.jpg)
 
-[Live demo](https://mattduran.dev/avalanche/) |
+[Live demo](https://graphtheorylabs.com/avalanche/) |
 [Write-up](https://graphtheorylabs.com/lab/avalanche/webgpu-port/) |
 [Model](docs/model.md) |
 [Results](docs/results.md) |

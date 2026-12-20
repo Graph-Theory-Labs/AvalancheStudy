@@ -1,6 +1,6 @@
 // The hosted copy of the page, under its server's own security headers.
 //
-//   node checks/site.mjs [url, default https://mattduran.dev/avalanche/]
+//   node checks/site.mjs [url, default https://graphtheorylabs.com/avalanche/]
 //
 // At both addresses, with and without the closing slash: no failed request, HTTP error, content-security-policy
 // report or page error; the files arrive with the headers the page needs; the search and link-preview tags name this
@@ -9,7 +9,7 @@
 
 import { launch, loaded } from "./browser.mjs";
 
-const base = process.argv[2] ?? "https://mattduran.dev/avalanche/";
+const base = process.argv[2] ?? "https://graphtheorylabs.com/avalanche/";
 let failed = false;
 const fail = (msg) => { console.log("FAIL", msg); failed = true; };
 
