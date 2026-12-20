@@ -1,4 +1,4 @@
-"""Release areas: every open slope steep and smooth enough to hold a slab and let it go.
+"""Release areas: every open slope steep and smooth enough to release a slab.
 
 The rules follow Bühler and others 2018 (NHESS 18, 3235), simplified:
 
@@ -7,9 +7,8 @@ The rules follow Bühler and others 2018 (NHESS 18, 3235), simplified:
 - tree cover under 30%;
 - patches under 1,000 m2 dropped.
 
-What is left is cut into units of about ``TARGET_M2`` that are compact and face one way, by SLIC clustering on position,
-aspect and slope. Each unit is one release area: one slab that could let go as a piece. Real crowns follow the snow, not
-the terrain alone, so these are candidates, not predictions.
+What is left is cut into units by SLIC clustering on position, aspect and slope, with a target size of ``TARGET_M2``, so
+that each is compact and faces one way. Each unit is one release area: one slab that could release as a piece.
 """
 
 from __future__ import annotations
@@ -49,7 +48,8 @@ def tree_cover(g: T.Grid) -> np.ndarray:
     return out
 
 
-def release_mask(g: T.Grid) -> tuple[np.ndarray, dict]:
+def release_mask(g: T.Grid) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The cells that pass every rule, and the slope and aspect of the whole grid."""
     from scipy.ndimage import binary_opening, label
 
     sl, asp = T.slope_aspect(g.z, g.dx)
@@ -60,32 +60,23 @@ def release_mask(g: T.Grid) -> tuple[np.ndarray, dict]:
     open_ = np.nan_to_num(tc, nan=1.0) < TREE_MAX  # outside the canopy layer counts as forest
     m = steep & smooth & open_
     m = binary_opening(m, np.ones((2, 2), bool))
-    lab, n = label(m)
+    lab, _ = label(m)
     sizes = np.bincount(lab.ravel())
     keep = sizes >= MIN_M2 / g.dx**2
     keep[0] = False
-    m = keep[lab]
-    info = {
-        "steep_km2": float(steep.sum() * g.dx**2 / 1e6),
-        "steep_open_km2": float((steep & open_).sum() * g.dx**2 / 1e6),
-        "steep_open_smooth_km2": float((steep & open_ & smooth).sum() * g.dx**2 / 1e6),
-        "release_km2": float(m.sum() * g.dx**2 / 1e6),
-    }
-    return m, {"slope": sl, "aspect": asp, "rugged": rug, "tree": tc, **info}
+    return keep[lab], sl, asp
 
 
 def segment(g: T.Grid, m: np.ndarray, sl: np.ndarray, asp: np.ndarray) -> np.ndarray:
     """Label grid (0 outside): SLIC over the masked cells, block by block so the clustering stays local and quick."""
-    from scipy.ndimage import label
+    from scipy.ndimage import find_objects, label
     from skimage.segmentation import slic
 
     a = np.radians(asp)
     feat = np.stack([np.sin(a), np.cos(a), (sl - 30.0) / 30.0 * 0.6], axis=-1).astype(np.float64)
     out = np.zeros(m.shape, np.int32)
     nxt = 1
-    comp, nc = label(m, structure=np.ones((3, 3), bool))
-    from scipy.ndimage import find_objects
-
+    comp, _ = label(m, structure=np.ones((3, 3), bool))
     per = TARGET_M2 / g.dx**2
     for k, sl_ in enumerate(find_objects(comp), start=1):
         mk = comp[sl_] == k
@@ -152,9 +143,11 @@ def table(g: T.Grid, lab: np.ndarray, sl: np.ndarray, asp: np.ndarray) -> dict:
     n = int(lab.max())
     idx = np.arange(1, n + 1)
     cnt = np.bincount(lab.ravel(), minlength=n + 1)[1:]
-    f = lambda a: (
-        np.bincount(lab.ravel(), weights=a.ravel().astype(np.float64), minlength=n + 1)[1:] / np.maximum(cnt, 1)
-    )  # noqa: E731
+
+    def mean(a):
+        total = np.bincount(lab.ravel(), weights=a.ravel().astype(np.float64), minlength=n + 1)[1:]
+        return total / np.maximum(cnt, 1)
+
     a = np.radians(asp)
     rr, cc = np.mgrid[0 : lab.shape[0], 0 : lab.shape[1]]
     x, y = g.xy(rr, cc)
@@ -170,22 +163,22 @@ def table(g: T.Grid, lab: np.ndarray, sl: np.ndarray, asp: np.ndarray) -> dict:
         "id": idx.astype(np.int32),
         "cells": cnt.astype(np.int32),
         "area_m2": true_area.astype(np.float32),  # along the slope
-        "slope": f(sl).astype(np.float32),
-        "aspect": (np.degrees(np.arctan2(f(np.sin(a)), f(np.cos(a)))) % 360).astype(np.float32),
-        "z": f(g.z).astype(np.float32),
+        "slope": mean(sl).astype(np.float32),
+        "aspect": (np.degrees(np.arctan2(mean(np.sin(a)), mean(np.cos(a)))) % 360).astype(np.float32),
+        "z": mean(g.z).astype(np.float32),
         "zmin": zmin[1:].astype(np.float32),
         "zmax": zmax[1:].astype(np.float32),
-        "x": f(x).astype(np.float64),
-        "y": f(y).astype(np.float64),
+        "x": mean(x).astype(np.float64),
+        "y": mean(y).astype(np.float64),
         "box": box,
     }
 
 
 def build(g: T.Grid) -> tuple[np.ndarray, dict]:
     """The label grid (0 outside, ids from 1) and one row per release area."""
-    m, info = release_mask(g)
-    lab = absorb_small(segment(g, m, info["slope"], info["aspect"]), int(MIN_M2 / g.dx**2))
-    return lab, table(g, lab, info["slope"], info["aspect"])
+    m, sl, asp = release_mask(g)
+    lab = absorb_small(segment(g, m, sl, asp), int(MIN_M2 / g.dx**2))
+    return lab, table(g, lab, sl, asp)
 
 
 def save(path: Path, lab: np.ndarray, tab: dict) -> None:

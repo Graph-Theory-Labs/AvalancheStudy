@@ -60,6 +60,10 @@ def cmd_atlas(a) -> None:
     print(
         f"{c['seconds'].sum() / 3600:.2f} core-hours; {int((c['stopped'] == 0).sum())} still moving at the time limit"
     )
+    cell_km2 = at.g.dx**2 / 1e6
+    reached = np.unique(res["idx"]).size * cell_km2
+    released = np.bincount(at.lab.ravel())[at.tab["id"][ks]].sum() * cell_km2
+    print(f"{reached:.0f} km2 reached in all, from release areas covering {released:.0f} km2 on the map")
     print("10th, 50th and 90th percentiles:")
     for k, unit in (
         ("drop_m", "m fall"),
@@ -80,7 +84,7 @@ def cmd_export(a) -> None:
 
     lab, tab = release_areas.load(a.areas)
     page_data.write_release_areas(lab, tab, dict(np.load(a.atlas)), a.out)
-    print("wrote labels.bin.gz and slopes.bin.gz to", a.out)
+    print("wrote labels.bin.gz, slopes.bin.gz and manifest.json to", a.out)
 
 
 def main() -> None:

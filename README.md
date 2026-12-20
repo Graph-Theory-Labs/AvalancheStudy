@@ -1,8 +1,8 @@
 # Mt. Rainier Avalanche Simulator
 
-Tap any of 10,668 slopes on Mount Rainier and a flow solver lets a slab of snow go from it, live, on your graphics card.
-The solver is a depth-averaged Voellmy model on real terrain. It exists twice, in Python and as a WebGPU compute shader,
-and the two are checked against each other.
+The Mt. Rainier Avalanche Simulator runs a slab avalanche from any of 10,668 slopes on Mount Rainier, in the browser, on the
+graphics card. The solver is a depth-averaged Voellmy model on real terrain. It is written twice, in Python and as a WebGPU
+compute shader, and the two are checked against each other.
 
 This repository contains the Python solver, the results of one simulated avalanche from every slope, and the web page.
 
@@ -15,25 +15,25 @@ This repository contains the Python solver, the results of one simulated avalanc
 [Known issues](KNOWN_ISSUES.md)
 
 > [!WARNING]
-> This is not a forecast. It shows where a slab would run if it let go, and nothing about whether or when it will. Don't
-> use it to decide where or when to travel.
+> This is not a forecast. It shows where a slab would run if it released. It doesn't say whether or when one will. Don't use
+> it to decide where or when to travel.
 
 ## Results
 
 | Test | Result |
 |---|---|
-| Sliding and stopping blocks, and steady Voellmy speed, against exact answers | Within 1% |
-| Dam break on a 35° slope, against the exact profile | 12.5%, 8.8% and 4.8% off at 4, 2 and 1 m cells |
+| Sliding and stopping blocks, and steady Voellmy speed, against analytical solutions | Within 1% |
+| Dam break on a 35° slope, against the analytical profile | 12.5%, 8.8% and 4.8% off at 4, 2 and 1 m cells |
 | Ingraham Direct, 5 June 2010: vertical fall, with no tuning | 431 m, against 396 m reported |
 | Browser against Python, 68 slopes: fall, reach, runout angle and top speed | At most 0.0001% apart |
 | Browser against Python, 68 slopes: footprint area | At most 0.31% apart |
 
-One documented avalanche is a sanity check, not a calibration. [docs/results.md](docs/results.md) has the methods and the
-full tables.
+One documented avalanche isn't enough to calibrate the model. [docs/results.md](docs/results.md) has the methods and the full
+tables.
 
 ## Requirements
 
-- For the page: a browser with WebGPU, and Node.js 22 or newer to build it
+- For the page: a browser with WebGPU. To build it: Linux and Node.js 22 or newer
 - For the Python solver: Python 3.12 and [uv](https://docs.astral.sh/uv/), on Linux. It runs on the CPU
 
 ## Run the page
@@ -69,17 +69,17 @@ From the repository root:
 
 ```bash
 uv sync
-uv run avalanche run 4479        # one slope: how far it fell, how fast, and where it stopped
+uv run avalanche run 4479        # one slope: its fall, reach, top speed, duration and footprint
 uv run avalanche case            # the 2010 avalanche, under seven friction settings
 uv run avalanche release-areas   # find the slopes again from the terrain and the tree cover
-uv run avalanche atlas           # an avalanche from all 10,668 slopes: 3 minutes on 12 cores
+uv run avalanche atlas           # an avalanche from all 10,668 slopes: 3 minutes with 12 processes on 8 cores
 ```
 
 `avalanche atlas --sample 200` runs a spread of the slopes instead. Results go to `data/`, which git ignores. With the
 default settings, the last two commands report how their output compares with the stored results.
 
-`uv run avalanche export` writes a new set of release areas and results into the page's data, for trying other rules or
-friction values in the browser.
+`uv run avalanche export` writes a new set of release areas and results into the page's data, for trying other release-area
+rules in the browser.
 
 ## How it works
 
@@ -89,15 +89,15 @@ friction values in the browser.
 | Flow solver | `src/avalanche/flow.py` | Finite volumes on the terrain's own grid, with Voellmy friction and curvature |
 | Atlas | `src/avalanche/atlas.py` | Runs a 1 m slab from every release area, with the published Swiss friction for its size |
 | Browser solver | `app/src/solver.wgsl`, `terrain.ts` | The same scheme, step for step, on the GPU |
-| Powder cloud | `app/src/cloud.wgsl` | A second, simpler model that rides on the flow, for the picture only |
+| Powder cloud | `app/src/cloud.wgsl` | A second, simpler model driven by the flow, used only for drawing |
 | Drawing | `app/src/render.ts`, `render.wgsl`, `sky.ts` | Terrain, snow, light and the cloud |
 
 [docs/model.md](docs/model.md) has the equations, the numerical scheme and the sources.
 
 ## Limitations
 
-- A slab of one thickness lets go from the whole release area. Real crowns follow the snow, not the terrain.
-- The flow has no layers, picks up no snow on its way, and doesn't feel the powder cloud.
+- Each slab has one thickness and covers its whole release area. Real crowns depend on the snowpack, which isn't modeled.
+- The flow has no layers, picks up no snow on its way, and isn't affected by the powder cloud.
 - The powder cloud and the sound are illustrations. Neither has been checked against an avalanche.
 - 441 of the 10,668 runs were still sliding slowly when they reached the 600 s limit.
 - The page needs WebGPU. There is no fallback.
@@ -120,7 +120,7 @@ friction values in the browser.
 ## Development
 
 ```bash
-uv run pytest                 # exact answers, and the stored results
+uv run pytest                 # the solver tests, and the stored results
 cd app && npm run typecheck
 ```
 

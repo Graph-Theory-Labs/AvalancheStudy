@@ -81,7 +81,7 @@ def measure(g: Grid, r: flow.Result) -> dict:
 
 
 def run() -> list[dict]:
-    """The slab under each of ``settings``."""
+    """Run the slab with each friction setting and measure the result."""
     g, h0, c = page_data.case("ingraham2010")
     ter = flow.Terrain.from_dem(g.z, g.dx, curvature_sigma_m=20.0)
     vol = float(h0.sum() * g.dx**2)

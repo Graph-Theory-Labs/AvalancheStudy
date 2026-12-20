@@ -1,7 +1,7 @@
 # Data
 
 The page and the Python solver read the same files, in `app/public/data/`. They come to 27 MB. The page fetches 5.7 MB to
-open, then only the terrain around the slope that runs.
+open, then the 10 m tiles around the camera and around each run.
 
 Coordinates are in UTM zone 10N (EPSG:32610). Grids run north to south and west to east.
 
@@ -35,7 +35,7 @@ Files are gzipped. Most store the first byte of every number, then the second, a
 | Source | Terms |
 |---|---|
 | USGS 3D Elevation Program | Public domain |
-| Washington Geological Survey (Washington Department of Natural Resources), Rainier Wali 2022 project [lidar data], dataset 1693, from [lidarportal.dnr.wa.gov](https://lidarportal.dnr.wa.gov), accessed September 9, 2026 | Free to use and adapt with a citation |
+| Washington Geological Survey (Washington Department of Natural Resources), Rainier Wali 2022 project [lidar data], dataset 1693, from [lidarportal.dnr.wa.gov](https://lidarportal.dnr.wa.gov), accessed 9 September 2026 | Free to use and adapt with a citation |
 | Copernicus DEM GLO-30 | Produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved |
 | ESA WorldCover 2021 | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium |
 | Meta and World Resources Institute, High Resolution Canopy Height Maps, 2024 | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Source imagery © 2016 Maxar |

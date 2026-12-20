@@ -1,5 +1,5 @@
-// A 64-cell cube of noise that tiles every way, for the powder cloud's billows (made once).
-// r: billows (gradient noise carved by cells); g, b: cells at two finer sizes; a: finer gradient noise.
+// A 64-cell cube of noise that repeats along each axis, for the powder cloud's billows (made once).
+// r: billows (gradient noise carved by cells); g: finer cells, for the wisps.
 
 @group(0) @binding(0) var out: texture_storage_3d<rgba8unorm, write>;
 
@@ -70,7 +70,5 @@ fn make(@builtin(global_invocation_id) g: vec3u) {
   let w32 = 1.0 - cells(p, 32);
   let billow = clamp(perlin * 0.55 + (w4 * 0.6 + w8 * 0.3 + w16 * 0.1) * 0.55 - 0.1, 0.0, 1.0);
   let mid = w8 * 0.6 + w16 * 0.3 + w32 * 0.1;
-  let fine = w16 * 0.6 + w32 * 0.4;
-  let wisp = 0.5 + 0.5 * (gnoise(p, 8) * 0.6 + gnoise(p, 16) * 0.4);
-  textureStore(out, vec3i(g), vec4f(billow, mid, fine, wisp));
+  textureStore(out, vec3i(g), vec4f(billow, mid, 0.0, 1.0));
 }

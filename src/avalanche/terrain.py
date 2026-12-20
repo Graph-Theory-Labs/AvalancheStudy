@@ -44,7 +44,7 @@ def slope_aspect(z: np.ndarray, dx: float, smooth_m: float = 0.0):
 
 
 def ruggedness(z: np.ndarray, dx: float, win: int = 5) -> np.ndarray:
-    """Vector ruggedness measure (Sappington et al. 2007): 0 on a plane, toward 1 on broken ground."""
+    """Vector ruggedness measure (Sappington and others 2007): 0 on a plane, toward 1 on broken ground."""
     from scipy.ndimage import uniform_filter
 
     dzdr, dzdc = np.gradient(z.astype(np.float64), dx)

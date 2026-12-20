@@ -15,7 +15,17 @@ references:
     authors:
       - family-names: Bühler
         given-names: Yves
-      - name: "and others"
+      - family-names: Rickenbach
+        given-names: Daniel
+        name-particle: von
+      - family-names: Stoffel
+        given-names: Andreas
+      - family-names: Margreth
+        given-names: Stefan
+      - family-names: Stoffel
+        given-names: Lukas
+      - family-names: Christen
+        given-names: Marc
     title: "Automated snow avalanche release area delineation – validation of existing algorithms and proposition of a new object-based approach for large-scale hazard indication mapping"
     journal: "Natural Hazards and Earth System Sciences"
     volume: 18

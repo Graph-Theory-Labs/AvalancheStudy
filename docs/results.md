@@ -1,18 +1,18 @@
 # Results
 
-Every number here comes from a command in this repository. Runs used Python 3.12 on a 16-thread desktop, and Chromium on an
-RTX 3090.
+Each section names the command behind its numbers. Runs used Python 3.12 on a 16-thread desktop, and Chromium on an RTX 3090.
 
-## The solver against exact answers
+## Solver tests
 
-`uv run pytest tests/test_flow.py` runs these.
+`uv run pytest tests/test_flow.py` runs these. The tests check limits and don't print the values. The differences are from the
+analytical solution, unless the row names something else.
 
-| Problem | Difference from the exact answer |
+| Problem | Difference |
 |---|---|
 | Block sliding for 12 s on a 35° plane, with the grid turned 0°, 20° and 45° | +0.3% in distance, and within 0.02° in heading |
 | Block thrown at 25 m/s on a 10° slope, with friction 0.4: stopping distance | +0.7%, and no movement in the next minute |
 | Steady speed of a sheet on a 30° plane with Voellmy friction | Under 0.01% |
-| Block down a parabola onto a flat, without and with the curvature load | −0.4% and −0.5% |
+| Block down a parabola onto a flat, against a point mass integrated numerically, without and with the curvature load | −0.4% and −0.5% |
 | Dam break on the flat, 2 m cells: mean error of the profile | 2.8% |
 | Dam break on a 35° slope, with 4, 2 and 1 m cells: mean error of the profile | 12.5%, 8.8% and 4.8% |
 | Round pile on a cone: reach along the grid's diagonals, against its axes | −2.1% |
@@ -41,8 +41,8 @@ assumptions, because the account doesn't give them. The slab is 140 m wide, 100 
 | Reported | 3,414 m | 396 m | – |
 
 The fall is measured to the lowest point reached by 10 cm of snow, and the toe is the lowest point left with 30 cm. The
-published values fall 9% too far. One row matches the report exactly, but a single avalanche with assumed dimensions can't
-choose between settings, so the published values stay.
+published values fall 9% too far. One row matches the report exactly, but one avalanche with assumed dimensions isn't enough
+to justify changing the published values.
 
 ## An avalanche from every slope
 
@@ -58,7 +58,8 @@ choose between settings, so the published values stay.
 Together they reach 311 km², from release areas covering 106 km². After 600 s, 441 of them (4%) were still moving: they are
 on long slopes steeper than the friction angle, where this friction law lets a thin sheet keep sliding.
 
-A fresh run of every slope gives the stored results exactly, and `avalanche export` writes the same files byte for byte.
+On the development machine, a fresh run of every slope gives the stored results exactly, and `avalanche export` writes the same
+files byte for byte.
 
 ## The browser against Python
 
@@ -83,7 +84,7 @@ Mount Rainier.
 
 | Slope | 4,479 | 2,742 | 4,585 |
 |---|--:|--:|--:|
-| Ground under the avalanche's snow, at most | 43 ha | 32 ha | 19 ha |
+| Ground under 1 cm or more of the avalanche's snow, at most | 43 ha | 32 ha | 19 ha |
 | Ground under the visible cloud, at most | 202 ha | 162 ha | 72 ha |
 | How far the cloud gets past the snow | 1.8 km | 1.5 km | 1.5 km |
 | Greatest height | 97 m | 58 m | 55 m |

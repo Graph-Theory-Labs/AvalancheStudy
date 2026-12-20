@@ -32,12 +32,12 @@ export interface CloudStats {
   speed: number;
   u: number;
   v: number;
-  volume: number; // m3 of moving and resting dense snow
-  spread: number; // how far the moving snow lies from its center (rms, weighted the same way), m
-  cube: number; // the sum over its cells of speed cubed, m3/s3 (with weight, the friction's power)
+  cube: number; // the sum over its cells of speed cubed, m3/s3
   head: { x: number; z: number } | null; // the center of its head: the moving snow near its front
-  power: { x: number; z: number; spread: number } | null; // where its speed-squared friction spends its power: the center, and the rms distance from it, m
-  extent: { front: { x: number; z: number }; back: { x: number; z: number } } | null; // the snow 10 cm deep or more, moving or not, that reaches furthest along the head's way, and furthest back
+  // where its speed-squared friction spends its power: the center, and the rms distance from it, m
+  power: { x: number; z: number; spread: number } | null;
+  // the snow 10 cm deep or more, moving or not, that reaches farthest along the head's way, and farthest back
+  extent: { front: { x: number; z: number }; back: { x: number; z: number } } | null;
   front: number | null; // how far the moving snow reached along the way given to aim(), m from the window's center
   // the cloud
   maxH: number;
@@ -45,19 +45,19 @@ export interface CloudStats {
   minBed: number;
   cells: number; // cells that show
   box: [number, number, number, number] | null; // rows i0..i1 and columns j0..j1 that show
-  held: number | null; // the share of the cloud's ice its churning still holds up (0 to 1; null: no ice)
+  held: number | null; // the share of the cloud's ice its turbulence still holds up (0 to 1; null: no ice)
   tCloud: number;
   tDense: number;
 }
 
 /** How the fast dense flow throws new snow into the cloud: ice per area per second (m/s) for each m/s
- * of the flow's speed over ``ut``, and the ice fraction of the snow-and-air mixture it rises in (4.5
- * kg/m3). Set so the cloud's density falls in the published range (docs/model.md). */
-export const LIFT = { ks: 1e-3, ut: 10, c0: 0.005 };
+ * of the flow's speed over ``ut``, and the ice fraction of the snow-and-air mixture it rises in (4.6
+ * kg/m3 of snow). Chosen so the cloud starts at a density in the published range (docs/model.md). */
+const LIFT = { ks: 1e-3, ut: 10, c0: 0.005 };
 
 /** The new snow each place can give the cloud, as ice per area (m): about 15 cm of snow at 130 kg/m3.
  * A nominal layer, the same everywhere: there is no map of the snow cover. */
-export const NEW_SNOW = 0.02;
+const NEW_SNOW = 0.02;
 
 const STATS_BYTES = 144;
 const NOISE = 64;
@@ -77,7 +77,7 @@ export class Cloud {
   field: GPUTexture | null = null; // H, C, u, v per cell (rgba16float)
   bedTex: GPUTexture | null = null; // the ground under each cell (r32float)
   geom: CloudGeom | null = null;
-  private center: [number, number] = [0, 0]; // the dense window's center, which the spread is summed about
+  private center: [number, number] = [0, 0]; // the dense window's center, which the stats' offsets are measured from
   private binds: [GPUBindGroup, GPUBindGroup] | null = null;
   private parity = 0; // 0: the state is in A
   private readbacks: { buf: GPUBuffer; busy: boolean }[] = [];
@@ -135,7 +135,7 @@ export class Cloud {
     this.latest = null;
     this.geom = g;
     this.center = [d.u0 + 0.5 * d.nx * d.dx, d.v0 + 0.5 * d.ny * d.dx];
-    this.dt = 0.003 * g.dx;
+    this.dt = 0.003 * g.dx; // at U_MAX (cloud.wgsl) the cloud crosses about a quarter of a cell per step
     for (const b of [this.A, this.B, this.groundBuf]) b?.destroy();
     this.field?.destroy();
     this.bedTex?.destroy();
@@ -250,7 +250,7 @@ export class Cloud {
   }
 
   /** Only the dense flow's center and speed, for the camera and the sound, when the cloud isn't
-   * stepping (switched off, or the science colors). */
+   * stepping (switched off, or the speed or thickness view). */
   measure(enc: GPUCommandEncoder) {
     if (!this.binds || !this.geom) return;
     const pass = enc.beginComputePass({ label: "dense center" });
@@ -286,7 +286,7 @@ export class Cloud {
     };
   }
 
-  /** The state now (for checks): H, C, u, v and the ice per area of every cell. */
+  /** The state of every cell, for checks: m, phi, m u, m v, as in cloud.wgsl. */
   async readState(): Promise<Float32Array> {
     const g = this.geom!;
     const n = g.nx * g.ny * 4;
@@ -309,8 +309,6 @@ function parseStats(buf: ArrayBuffer, center: [number, number]): CloudStats {
   const cells = u[11];
   const x = w > 0 ? f[1] / w : 0;
   const z = w > 0 ? f[2] / w : 0;
-  const ox = x - center[0];
-  const oz = z - center[1];
   const P = f[18];
   const px = P > 0 ? f[23] / P : 0;
   const pz = P > 0 ? f[24] / P : 0;
@@ -321,13 +319,11 @@ function parseStats(buf: ArrayBuffer, center: [number, number]): CloudStats {
     speed: w > 0 ? f[3] / w : 0,
     u: w > 0 ? f[4] / w : 0,
     v: w > 0 ? f[5] / w : 0,
-    volume: f[6],
-    spread: w > 0 ? Math.sqrt(Math.max(0, f[7] / w - ox * ox - oz * oz)) : 0,
     cube: f[18],
     head: f[19] > 0 ? { x: center[0] + f[20] / f[19], z: center[1] + f[21] / f[19] } : null,
     power: P > 0 ? { x: center[0] + px, z: center[1] + pz, spread: Math.sqrt(Math.max(0, f[25] / P - px * px - pz * pz)) } : null,
     extent: u[30] === 1 ? { front: { x: center[0] + f[26], z: center[1] + f[27] }, back: { x: center[0] + f[28], z: center[1] + f[29] } } : null,
-    front: u[22] > 0 ? f[22] - 50000 : null,
+    front: u[22] > 0 ? f[22] - 50000 : null, // less the offset densePart adds
     maxH: f[8],
     maxTop: f[9],
     minBed: f[10],

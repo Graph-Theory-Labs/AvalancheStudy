@@ -5,12 +5,14 @@
 
 const R_PLANET = 6371e3;
 const R_ATMOS = 6471e3;
-export const BETA_R = [5.8e-6, 13.5e-6, 33.1e-6]; // Rayleigh scattering at sea level, per meter
-export const BETA_M = 12e-6; // Mie scattering at sea level, per meter (clear mountain air)
+const BETA_R = [5.8e-6, 13.5e-6, 33.1e-6]; // Rayleigh scattering at sea level, per meter
+const BETA_M = 12e-6; // Mie scattering at sea level, per meter (clear mountain air)
+const MIE_EXT = 1.1; // Mie extinction over scattering
 const H_R = 8000;
 const H_M = 1200;
 const G = 0.76; // Mie anisotropy
-export const SUN_INTENSITY = 22;
+const SUN_INTENSITY = 22;
+const MULTI = 1.8; // on the Rayleigh part, in place of multiple scattering
 export const LUT_W = 128;
 export const LUT_H = 64;
 const LAT = (46.85 * Math.PI) / 180;
@@ -21,7 +23,8 @@ export interface Sun {
   el: number; // degrees above the horizon
 }
 
-/** The sun at a local solar time (hours) on day ``doy`` of the year, over Mount Rainier. */
+/** The sun at a local solar time (hours) on day ``doy`` of the year, over Mount Rainier. Day 91 is April 1, the
+ * date on the page's slider. */
 export function sunAt(hours: number, doy = 91): Sun {
   const decl = (-23.44 * Math.cos(((2 * Math.PI) / 365) * (doy + 10)) * Math.PI) / 180;
   const H = ((hours - 12) * 15 * Math.PI) / 180;
@@ -81,7 +84,7 @@ function scatter(d: number[], sun: number[], alt: number, nView = 16, nLight = 8
       lM += Math.exp(-hh / H_M) * dl;
     }
     for (let c = 0; c < 3; c++) {
-      const att = Math.exp(-(BETA_R[c] * (odR + lR) + BETA_M * 1.1 * (odM + lM)));
+      const att = Math.exp(-(BETA_R[c] * (odR + lR) + BETA_M * MIE_EXT * (odM + lM)));
       sumR[c] += dR * att;
       sumM[c] += dM * att;
     }
@@ -94,10 +97,8 @@ function scatter(d: number[], sun: number[], alt: number, nView = 16, nLight = 8
   return [0, 1, 2].map((c) => SUN_INTENSITY * (MULTI * sumR[c] * BETA_R[c] * pR + sumM[c] * BETA_M * pM));
 }
 
-const MULTI = 1.8;
-
 /** The sun's light after its path through the air down to ``alt`` meters. */
-export function sunLight(sun: number[], alt: number): number[] {
+function sunLight(sun: number[], alt: number): number[] {
   const o = [0, R_PLANET + alt, 0];
   if (hitsGround(o, sun) > 0) return [0, 0, 0];
   const t = raySphere(o, sun, R_ATMOS);
@@ -111,19 +112,13 @@ export function sunLight(sun: number[], alt: number): number[] {
     lR += Math.exp(-hh / H_R) * dl;
     lM += Math.exp(-hh / H_M) * dl;
   }
-  return [0, 1, 2].map((c) => SUN_INTENSITY * Math.exp(-(BETA_R[c] * lR + BETA_M * 1.1 * lM)));
-}
-
-/** v of the table for an elevation (radians): more rows near the horizon. */
-export function lutV(el: number): number {
-  const e = Math.max(-1, Math.min(1, el / (Math.PI / 2)));
-  return 0.5 + 0.5 * Math.sign(e) * Math.sqrt(Math.abs(e));
+  return [0, 1, 2].map((c) => SUN_INTENSITY * Math.exp(-(BETA_R[c] * lR + BETA_M * MIE_EXT * lM)));
 }
 
 export interface SkyTable {
-  data: Float32Array; // rgba per texel: x = azimuth from the sun (0 to pi), y = elevation (lutV)
+  data: Float32Array; // rgba per texel: x = azimuth from the sun (0 to pi), y = elevation, square-root spaced as in lutUV (render.wgsl)
   skyUp: number[]; // the sky's light on ground facing straight up (irradiance)
-  sun: number[]; // the sun's light at the eye's height
+  sun: number[]; // the sun's light at 2,500 m, the height the table is made for
 }
 
 export function skyTable(sun: Sun, alt = 2500): SkyTable {

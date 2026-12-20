@@ -14,9 +14,9 @@ export interface CaseInfo {
   crown_in_crop: [number, number];
   crown_z: number;
   reported_toe_z: number;
-  slab: { width_m: number; length_m: number; depth_m: number; volume_m3: number; slope_at_crown_deg: number; faces_deg: number };
+  slab: { width_m: number; length_m: number; depth_m: number };
   friction: { mu: number; xi: number; cohesion_pa: number };
-  cpu_run: Record<string, number | boolean | string>;
+  cpu_run: { setting: string; mu: number; xi: number; cohesion_pa: number; toe_reached_z: number; debris_toe_z: number; max_speed: number; time_s: number };
   source: string;
 }
 
@@ -31,21 +31,19 @@ export interface Manifest {
   slopes: { file: string; count: number; fields: string[] };
   atlas: { depth_m: number; t_max_s: number; stop_frac: number; cohesion_pa: number; frequent: [number, number, number][]; curvature_sigma_m: number; foot_min_m: number };
   cases: Record<string, CaseInfo>;
-  credits: string[];
 }
 
 const BASE = "data/";
 
-export async function fetchBytes(path: string, gz = true): Promise<Uint8Array> {
+async function fetchBytes(path: string): Promise<Uint8Array> {
   const res = await fetch(BASE + path);
   if (!res.ok || !res.body) throw new Error(`${path}: HTTP ${res.status}`);
-  if (!gz) return new Uint8Array(await res.arrayBuffer());
   const out = await new Response(res.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
   return new Uint8Array(out);
 }
 
 /** Undo the split of byte planes (``shuffled`` in src/avalanche/page_data.py). */
-export function unshuffle(bytes: Uint8Array, itemSize: number): ArrayBuffer {
+function unshuffle(bytes: Uint8Array, itemSize: number): ArrayBuffer {
   const n = bytes.length / itemSize;
   const out = new Uint8Array(bytes.length);
   for (let k = 0; k < itemSize; k++) {
@@ -65,7 +63,8 @@ export async function loadManifest(): Promise<Manifest> {
 export async function loadOverview(m: Manifest): Promise<Float32Array> {
   const { nx, ny, unit } = m.overview;
   const bytes = await fetchBytes(m.overview.file);
-  const res = new Uint16Array(bytes.buffer, bytes.byteOffset, nx * ny);
+  // each value is stored as its difference from left + up - upper left, modulo 2^16
+  const diff = new Uint16Array(bytes.buffer, bytes.byteOffset, nx * ny);
   const v = new Uint16Array(nx * ny);
   for (let r = 0; r < ny; r++) {
     for (let c = 0; c < nx; c++) {
@@ -73,7 +72,7 @@ export async function loadOverview(m: Manifest): Promise<Float32Array> {
       const left = c > 0 ? v[k - 1] : 0;
       const up = r > 0 ? v[k - nx] : 0;
       const ul = r > 0 && c > 0 ? v[k - nx - 1] : 0;
-      v[k] = (res[k] + left + up - ul) & 0xffff;
+      v[k] = (diff[k] + left + up - ul) & 0xffff;
     }
   }
   const z = new Float32Array(nx * ny);

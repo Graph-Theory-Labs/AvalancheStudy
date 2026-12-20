@@ -5,8 +5,8 @@
 // - its excess weight (the snow in it) drives it down the slope and spreads it;
 // - it takes in still air at its top at the rate Parker, Garcia, Fukushima and Yu (1987) measured,
 //   e_w = 0.075 / sqrt(1 + 718 Ri^2.4), with the bulk Richardson number Ri = g' H / |U|^2;
-// - its snow settles out at W_S while it runs fast, its churning holding the grains up; as it slows the
-//   churning dies, and the grains rain out as in still air and its top sinks with them;
+// - its snow settles at W_S while it runs fast and its turbulence holds the grains up; as it slows the
+//   turbulence dies, the grains fall as in still air, and its top sinks with them;
 // - the bed drags on it.
 //
 // Its snow comes from the snow cover: where the solver's dense flow runs fast, it churns up the new snow
@@ -24,7 +24,7 @@
 struct CP {
   nx: i32, ny: i32, dnx: i32, dny: i32,   // the cloud's grid; the dense flow's window
   u0: f32, v0: f32, dx: f32, dt: f32,     // the grid's northwest corner and cell (m), the step (s)
-  du0: f32, dv0: f32, ddx: f32, ks: f32,  // the dense window's corner and cell; snow thrown up per m/s over UT
+  du0: f32, dv0: f32, ddx: f32, ks: f32,  // the dense window's corner and cell; snow thrown up per m/s over ut
   ut: f32, c0: f32, extra: f32, _b: f32,  // the speed the dense flow throws up snow above; the mixture's ice
                                           // fraction; seconds the cloud may run on past the solver's clock
   fdx: f32, fdz: f32, fcut: f32, _c: f32, // the way the flow's head runs, and how far along it (m from the
@@ -40,22 +40,24 @@ struct CP {
 @group(0) @binding(5) var<storage, read> dense: array<f32, 28>;     // the solver's status: [0] its clock
 @group(0) @binding(6) var<storage, read_write> clk: array<f32, 4>;  // [0] the cloud's clock
 @group(0) @binding(7) var field: texture_storage_2d<rgba16float, write>; // H, C, u, v, for drawing
+// Read by parseStats in cloud.ts. [0..5], [18..30]: the dense flow (densePart, denseSum). [8..10]: the visible
+// cloud's greatest height, highest top and lowest ground; [11]: its cells; [12..15]: its first and last row and
+// column. [16], [17]: the cloud's and the solver's clocks. [31], [32]: the cloud's ice, and the part held up.
+// [6], [7] and [33..35] are unused.
 @group(0) @binding(8) var<storage, read_write> stats: array<atomic<u32>, 36>;
 @group(0) @binding(9) var<storage, read_write> part: array<vec4f>;  // per-workgroup sums over the dense flow
 
 const G: f32 = 9.81;
 const R: f32 = 1018.0;     // (ice - air) / air densities: 917 and 0.9 kg/m3 (air at about 3 km)
-const W_S: f32 = 0.3;      // m/s: how fast the snow dust settles while the cloud's churning holds it up. An
-                           // effective speed, under the grains' own fall: the churning keeps lifting them
-                           // back up (Vicari and Issler 2024 fitted 0.15 to the Lom avalanche)
-const R0: f32 = 1.5;       // the ice fraction at the bed over the cloud's mean, while it is churned
-// As the cloud slows its churning dies and can't hold the grains up: they rain out as in still air. The
-// grains measured in powder clouds' suspension layers, 0.16 to 0.2 mm, fall at 0.5 to 0.7 m/s.
+// While the cloud is turbulent its grains are lifted again as they fall, so W_S is an effective speed, below
+// their fall in still air. Vicari and Issler (2024) used 0.15 for the Lom avalanche.
+const W_S: f32 = 0.3;      // m/s
+const R0: f32 = 1.5;       // the ice fraction at the bed over the cloud's mean, while it is turbulent
+// Grains of 0.16 to 0.2 mm, as measured in powder clouds, fall at 0.5 to 0.7 m/s in still air.
 const W_FALL: f32 = 0.6;   // m/s
-// The speeds over which the churning lets go are chosen: its eddies run at a tenth to a fifth of the
-// cloud's speed and hold 0.6 m/s grains up from about 3 to 6 m/s; at Vallee de la Sionne a powder
-// avalanche's wake turned settling-dominated at about 5 m/s (Calic, Coletti and Sovilla 2026).
-const U_HOLD: vec2f = vec2f(3.0, 8.0); // m/s: under the first it holds none of the grains up, over the second all
+// Chosen: eddies run at a tenth to a fifth of the cloud's speed, so they hold up grains that fall at 0.6 m/s
+// from about 3 to 6 m/s.
+const U_HOLD: vec2f = vec2f(3.0, 8.0); // m/s: no grains held up below the first, all above the second
 const CD: f32 = 0.004;     // the bed's drag
 const H_MAX: f32 = 300.0;  // m
 const U_MAX: f32 = 90.0;   // m/s
@@ -145,14 +147,15 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
   let fs = rusZ(s, A[at(i + 1, j)]);
   var n = s - dt / P.dx * (fe - fw + fs - fn_);
 
-  // the bed's slope, and the cloud's excess weight pulling it down it
+  // the bed's slope, and the cloud's excess weight pulling it downhill
   let gx = (ground[at(i, j + 1)].x - ground[at(i, j - 1)].x) / (2.0 * P.dx);
   let gz = (ground[at(i + 1, j)].x - ground[at(i - 1, j)].x) / (2.0 * P.dx);
   let phi0 = max(s.y, 0.0);
   n.z -= dt * G * R * phi0 * gx;
   n.w -= dt * G * R * phi0 * gz;
 
-  // new snow churned up by the fast dense flow and thrown into the cloud, with air, at its velocity
+  // new snow churned up by the fast dense flow and thrown into the cloud, with air, at its velocity; less
+  // where the flow is under 30 cm thick
   let d = denseUnder(i, j);
   let ud = length(d.yz);
   if (d.x > 0.0 && ud > P.ut && ground[c].y > 0.0) {
@@ -175,10 +178,9 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
     let ri = gp * q.h / max(sp * sp, 1e-4);
     let ew = 0.075 / sqrt(1.0 + 718.0 * pow(ri, 2.4));
     n.x += ew * sp * dt;
-    // snow settling out of the bottom, taking its momentum with it. While the cloud runs fast its churning
-    // holds the grains up and they settle out at W_S, R0 times its mean ice fraction. As it slows they rain
-    // out as in still air, at W_FALL; the clear air they leave at the top is cloud no longer, so the top
-    // sinks with them, the ice fraction below stays as it was, and a still cloud empties in H / W_FALL.
+    // Settling, which takes its momentum along. At speed the grains settle at W_S, at R0 times the mean ice
+    // fraction. As the cloud slows they fall as in still air, at W_FALL, and its top sinks with them, so the
+    // ice fraction stays the same and a still cloud empties in H / W_FALL.
     let held = smoothstep(U_HOLD.x, U_HOLD.y, sp);
     let cfrac = phi / max(q.h, 0.1);
     let dep = min(phi, (held * W_S * R0 + (1.0 - held) * W_FALL) * cfrac * dt);
@@ -195,7 +197,7 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
     let k = 1.0 / (1.0 + CD * sp * dt / hh);
     n.z *= k;
     n.w *= k;
-    // air with almost no snow left in it is only air: let it go
+    // a cloud with almost no snow left fades out over 4 s
     if (n.y < 1e-7) { n.x *= exp(-dt / 4.0); n.z *= exp(-dt / 4.0); n.w *= exp(-dt / 4.0); }
   }
   // keep it physical, and inside the limits the fixed step allows
@@ -237,11 +239,11 @@ fn clearStats() {
   atomicStore(&stats[17], bitcast<u32>(dense[0]));
 }
 
-// H, C, u, v into the texture the renderer draws from; the box around all of the cloud it draws (H at
-// least 0.5 m, ice fraction at least 1e-7, as render.wgsl has it); and how much of the cloud's ice its
-// churning still holds up, for the billows to rise while it does and sink as it lets go
 var<workgroup> heldSum: array<atomic<u32>, 2>;
 
+// H, C, u, v into the texture the renderer draws from; the box around all of the cloud it draws (H at
+// least 0.5 m, ice fraction at least 1e-7, as render.wgsl has it); and how much of the cloud's ice its
+// turbulence still holds up, which sets whether the billows rise or sink
 @compute @workgroup_size(8, 8)
 fn publish(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) li: u32) {
   if (li == 0u) {
@@ -268,7 +270,7 @@ fn publish(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
       atomicMin(&stats[10], bitcast<u32>(b));
       atomicAdd(&stats[11], 1u);
     }
-    // ice in units of 1e-5 m (a cell's ice is at most a few hundred thousandths)
+    // ice in units of 1e-5 m: a cell holds a few tenths of a meter at most, so the u32 sums can't overflow
     if (q.h > 0.0 && phi >= 5e-6) {
       let w = u32(phi * 1e5 + 0.5);
       atomicAdd(&heldSum[0], w);
@@ -285,6 +287,7 @@ fn publish(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
 
 // The dense flow's center and velocity, weighted by its momentum, for the camera to follow:
 // per-workgroup sums, then one workgroup adds them up.
+// scratch for the sums and maxima; each entry point says what it holds
 var<workgroup> red: array<vec4f, 256>;
 var<workgroup> red2: array<vec4f, 256>;
 var<workgroup> red3: array<vec4f, 256>;
@@ -298,8 +301,8 @@ fn densePart(@builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wg
   var e = vec4f(0.0);
   var g = vec4f(0.0);
   var front = -1e9;
-  // the snow (10 cm deep or more, moving or not) that reaches furthest along the head's way, and
-  // furthest back: (how far, and where), for the camera to frame all of it
+  // the snow (10 cm deep or more, moving or not) that reaches farthest along the head's way, and
+  // farthest back: (how far, and where), for the camera to frame all of it
   var fr = vec4f(-1e9, 0.0, 0.0, 0.0);
   var bk = vec4f(-1e9, 0.0, 0.0, 0.0);
   let stride = i32(nw.x) * 256;
@@ -311,11 +314,11 @@ fn densePart(@builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wg
     let w = s.x * sp;
     let x = P.du0 + (f32(c % P.dnx) + 0.5) * P.ddx;
     let z = P.dv0 + (f32(c / P.dnx) + 0.5) * P.ddx;
-    // offsets from the window's center for the spread: small numbers keep the f32 sums exact enough
+    // offsets from the window's center: small numbers keep the f32 sums exact enough
     let ox = (f32(c % P.dnx) + 0.5 - 0.5 * f32(P.dnx)) * P.ddx;
     let oz = (f32(c / P.dnx) + 0.5 - 0.5 * f32(P.dny)) * P.ddx;
     a += vec4f(w, w * x, w * z, w * sp);
-    b += vec4f(w * u.x, w * u.y, s.x * P.ddx * P.ddx, w * (ox * ox + oz * oz));
+    b += vec4f(w * u.x, w * u.y, 0.0, 0.0);
     // the speed cubed, for the power Voellmy's speed-squared friction takes out, and where it is
     // spent (for the sound)
     let p3 = sp * sp * sp;
@@ -353,7 +356,7 @@ fn densePart(@builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wg
     part[wg.x * 6u + 3u] = red4[0];
   }
   // how far along the head's way the moving snow reaches (for the next reading's head): a max, kept
-  // in [22] offset to stay positive, so its bits order as the numbers do. And the snow's furthest
+  // in [22] offset to stay positive, so its bits order as the numbers do. And the snow's farthest
   // reach both ways, with where it is.
   workgroupBarrier();
   red[li] = vec4f(front, 0.0, 0.0, 0.0);
@@ -393,8 +396,8 @@ fn denseSum(@builtin(local_invocation_index) li: u32) {
     workgroupBarrier();
   }
   if (li == 0u) {
-    // [0] sum of weights, [1..2] weighted x and z, [3] weighted speed, [4..5] weighted u and v, [6] volume,
-    // [7] weighted squared distance from the window's center, [18] the sum of speed cubed,
+    // [0] sum of weights, [1..2] weighted x and z, [3] weighted speed, [4..5] weighted u and v,
+    // [18] the sum of speed cubed,
     // [19..21] the head's weight and its weighted offsets from the window's center (and [22] its front),
     // [23..25] the speed cubed's weighted offsets and squared distance from the window's center
     atomicStore(&stats[0], bitcast<u32>(red[0].x));
@@ -403,8 +406,6 @@ fn denseSum(@builtin(local_invocation_index) li: u32) {
     atomicStore(&stats[3], bitcast<u32>(red[0].w));
     atomicStore(&stats[4], bitcast<u32>(red2[0].x));
     atomicStore(&stats[5], bitcast<u32>(red2[0].y));
-    atomicStore(&stats[6], bitcast<u32>(red2[0].z));
-    atomicStore(&stats[7], bitcast<u32>(red2[0].w));
     atomicStore(&stats[18], bitcast<u32>(red3[0].x));
     atomicStore(&stats[19], bitcast<u32>(red3[0].y));
     atomicStore(&stats[20], bitcast<u32>(red3[0].z));
@@ -413,7 +414,7 @@ fn denseSum(@builtin(local_invocation_index) li: u32) {
     atomicStore(&stats[24], bitcast<u32>(red4[0].y));
     atomicStore(&stats[25], bitcast<u32>(red4[0].z));
   }
-  // [26..27] where the snow reaching furthest along the head's way is, [28..29] the snow furthest
+  // [26..27] where the snow reaching farthest along the head's way is, [28..29] the snow farthest
   // back (offsets from the window's center), [30] 1 when there is any
   workgroupBarrier();
   red[li] = part[li * 6u + 4u];

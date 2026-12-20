@@ -291,7 +291,7 @@ await page.addInitScript((o) => {
         const ub = S.dev.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
         S.fill = { pipe, ub, bind: S.dev.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: buf } }, { binding: 1, resource: { buffer: ub } }] }) };
       }
-      // a fixed size (load = loop count), or enough to bring the frame's GPU work up to ``target`` ms
+      // a fixed size (load / 10 loops), or enough to bring the frame's GPU work up to ``target`` ms
       // (about 1,660 loops a millisecond at an RTX 3090's full clock, with the count read from a uniform)
       const last = S.ts.length ? S.ts[S.ts.length - 1].passes.reduce((a, p) => a + p.ms, 0) : S.lastWork ?? 2;
       if (S.ts.length) S.lastWork = last;
@@ -458,7 +458,7 @@ const sumPasses = S.ts.map((f) => f.passes.reduce((a, p) => a + p.ms, 0));
 const geom = {};
 for (const frame of S.draws.slice(-1)) for (const m of frame) for (const d of m.draws) {
   const k = `${m.name}/${d.pipe}`;
-  geom[k] = (geom[k] ?? 0) + (d.fn === "dispatchWorkgroups" ? d.n * d.inst : d.n * d.inst);
+  geom[k] = (geom[k] ?? 0) + d.n * d.inst;
 }
 const passSizes = {};
 for (const frame of S.draws.slice(-1)) for (const m of frame) passSizes[m.name] = m.size ?? "";

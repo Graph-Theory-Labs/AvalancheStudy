@@ -6,22 +6,25 @@
 // fluxes; faces between two cells at rest get no numerical diffusion. The time step comes from
 // the largest wave speed, and the update box follows the cells thicker than H_BOX, as on the CPU.
 //
-// Each time step is five dispatches: rhs1, adv1, stage2, finish, ring. Every kernel checks
+// Each time step is five dispatches: rhs1, adv1, stage2, finish, ring. Every kernel but ring checks
 // running() first, so the page can queue more steps than it needs: the extra ones do nothing
-// once the clock reaches P.t_target or the run has stopped. The clock lives here; the page only
-// reads it back a frame or two late.
+// once the clock reaches P.t_target or the run has stopped. ring only clears the window's edge
+// cells, so repeating it changes nothing. The clock lives here; the page only reads it back a
+// frame or two late.
 //
 // The page builds two modules from this text: in one, SRC is U (the state); in the other, U1
 // (the predictor), which is what stage 2's fluxes are taken from.
 
 struct Params {
-  nx: i32, ny: i32, order: u32, nwg: u32,
+  nx: i32, ny: i32, order: u32, nwg: u32,   // order: always 2; 1 drops the reconstruction
   dx: f32, mu: f32, xi: f32, coh: f32,
   t_max: f32, stop_frac: f32, min_time: f32, t_target: f32,
 }
 
 struct Ter { bx: f32, by: f32, bxx: f32, bxy: f32, byy: f32 }
 
+// solver.ts reads this by index. tc: the clock's compensation; i0..j1: the update box; a0..b1: the box around
+// the cells over H_BOX; amax, umax, wi0..wj1: gathered during the step.
 struct Status {
   t: f32, tc: f32, dt: f32, steps: u32,
   done: u32, left: u32, hit_edge: u32, edge: u32,

@@ -1,6 +1,6 @@
-// The note under a run's results when it threw up little or no powder cloud (under 20 of the cloud's 20 m
-// cells). It shows on a small, slow slope played through, and not on a slope that made a cLOUD, a run skipped
-// to its end, or a run with the cloud switched off for part of it.
+// Checks the note shown when a run raised little or no powder cloud (under 20 of the cloud's 20 m cells). It
+// should appear for a small, slow slope played through, and not for a slope that raised a cloud, a run skipped
+// to its end, or a run with the cloud off for part of it.
 //
 //   node checks/no_cloud.mjs [url]
 
@@ -18,8 +18,8 @@ await page.evaluate(() => { const el = document.getElementById("speed"); el.valu
 const NOTE = "Little or no powder cloud on this one";
 const tick = (on) => page.evaluate((on) => { const el = document.getElementById("cloud"); if (el.checked !== on) el.click(); }, on);
 
-// let slope k go, do ``during`` a moment in, wait for its results and a few seconds more, and say
-// whether the note is there
+// Run slope k, call ``during`` shortly after it starts, wait for the results and a few seconds more, and check
+// whether the note is shown.
 async function run(name, k, want, during = null) {
   await page.evaluate((k) => window.__letgo(k), k);
   await page.waitForTimeout(400);

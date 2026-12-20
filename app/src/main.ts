@@ -1,4 +1,5 @@
-// The page: tap a slope and the avalanche solver lets a slab go from it, live, on WebGPU.
+// The page: loads the data, runs the solver and the powder cloud, drives the camera and the sound, and
+// handles the controls.
 
 import { attachInput, OrbitCamera } from "./camera";
 import { Cloud, type CloudGeom } from "./cloud";
@@ -32,14 +33,14 @@ interface Run {
   coh: number;
   depth: number;
   volume: number;
-  T: number; // the clock shown, seconds of avalanche
+  T: number; // playback time, s: the solver runs up to this
   playing: boolean;
   skip: boolean; // run to the end as fast as the GPU goes
   over: boolean;
   status: Status | null;
   result: RunMeasure | null;
-  grow: number;
-  crown?: [number, number, number];
+  grow: number; // cells added to the window's margin by re-runs
+  crown?: [number, number, number]; // row, column, height (m)
   atlasLike: boolean; // same settings as the atlas run, so the two can be compared
   cloudMax: number; // the powder cloud's most cells so far
   cloudMissed: boolean; // the cloud was off (or another view was on) for part of the dense flow
@@ -50,9 +51,8 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const params = new URLSearchParams(location.search);
 const TEST = params.get("test");
 const phone = matchMedia("(pointer: coarse)").matches && Math.min(screen.width, screen.height) < 820;
-const MAX_STEPS = TEST ? 400 : phone ? 20 : 64;
-const SIGMA_M = 20; // curvature smoothing, as in src/avalanche/atlas.py
-const T_MAX = 600;
+const MAX_STEPS = TEST ? 400 : phone ? 20 : 64; // solver steps per frame at most
+const SUMMIT_Z = 4392; // m, Columbia Crest
 const FACES = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"];
 
 let device: GPUDevice;
@@ -68,7 +68,7 @@ let synthWin: Win | null = null;
 let caseData: { z: Float32Array; h0: Float32Array } | null = null;
 let scene: Scene = "rainier";
 let run: Run | null = null;
-let hover = 0;
+let hover = 0; // id of the release area under the mouse, 0 for none
 let speed = 4;
 let colorMode: 0 | 1 | 2 = 0; // 0 the realistic look, 1 flow speed, 2 flow thickness
 let land: { cover: Uint8Array; height: Uint8Array } | null = null;
@@ -78,44 +78,43 @@ let near: { r0: number; c0: number; n: number; z: Float32Array } | null = null;
 let nearBusy = false;
 const NEAR_N = phone ? 320 : 512; // cells across: 3.2 km or 5.1 km
 const NEAR_SNAP = 64; // the window moves in steps of 640 m
-const NEAR_DIST = phone ? 7000 : 10000; // closer than this the camera gets it
+const NEAR_DIST = phone ? 7000 : 10000; // m: loaded when the camera is closer than this
 let sunTimer = 0;
 // The speed-ups (docs/performance.md). Each is on unless the address names it in ?off= (comma-separated, or
 // ?off=all), so they can be compared on any device:
 // - idle: no frame is drawn while nothing that shows has changed;
-// - pixels: on the desktop tier the canvas gets at most 1.5 device pixels a CSS pixel (otherwise 2), and
+// - pixels: on the desktop tier the canvas gets at most 1.5 device pixels per CSS pixel (otherwise 2), and
 //   there's no multisampling where it gets 1.5 or more: its pixels are small enough for smooth edges;
 // - dyn: dynamic resolution (dynUpdate below);
 // - noise, shadows, blocks: the renderer's (render.ts).
-// ?fps=1 shows the frame rate, the GPU's time a frame and the drawing size.
+// ?fps=1 shows the frame rate, the GPU's time per frame and the drawing size.
 const OFF = new Set((params.get("off") ?? "").split(",").map((x) => x.trim()).filter(Boolean));
-const speedOn = (k: string) => !OFF.has(k) && !OFF.has("all");
-const SPEED = { idle: speedOn("idle"), pixels: speedOn("pixels"), dyn: speedOn("dyn"), noise: speedOn("noise"), shadows: speedOn("shadows"), blocks: speedOn("blocks") };
+const enabled = (k: string) => !OFF.has(k) && !OFF.has("all");
+const SPEEDUPS = { idle: enabled("idle"), pixels: enabled("pixels"), dyn: enabled("dyn"), noise: enabled("noise"), shadows: enabled("shadows"), blocks: enabled("blocks") };
 const SHOW_FPS = params.get("fps") === "1";
-/** The most device pixels a CSS pixel the canvas gets. */
-const DPR_CAP = SPEED.pixels && !phone ? 1.5 : 2;
+/** The most device pixels per CSS pixel the canvas gets. */
+const DPR_CAP = SPEEDUPS.pixels && !phone ? 1.5 : 2;
 const TIER: Tier = {
   ...(phone
     ? { ovStep: 2, shadowSize: 2048, msaa: 4 as const, nearUp: 1 as const, cloudScale: 3, cloudSteps: 120 }
     : { ovStep: 1, shadowSize: 4096, msaa: 4 as const, nearUp: 2 as const, cloudScale: 2, cloudSteps: 160 }),
-  speed: { noise: SPEED.noise, shadows: SPEED.shadows, blocks: SPEED.blocks },
+  speedups: { noise: SPEEDUPS.noise, shadows: SPEEDUPS.shadows, blocks: SPEEDUPS.blocks },
 };
-if (SPEED.pixels && Math.min(window.devicePixelRatio || 1, DPR_CAP) >= 1.5) TIER.msaa = 1;
+if (SPEEDUPS.pixels && Math.min(window.devicePixelRatio || 1, DPR_CAP) >= 1.5) TIER.msaa = 1;
 let cloud: Cloud;
 let cloudOn = true;
 let cloudClock = 0; // seconds of avalanche shown, for the cloud's billows
 let cloudOver = 0; // seconds the cloud has run on since the dense flow stopped
-const CLOUD_STEPS_MAX = phone ? 16 : 40; // cloud steps a frame at most
+const CLOUD_STEPS_MAX = phone ? 16 : 40; // cloud steps per frame at most
 let follow = true; // the camera rides with the avalanche during a run
 const sound = new Sound();
 let soundClock = 0; // the run's clock for the sound: it runs on after the flow stops, so the last of it arrives
 const chase: { on: boolean; ready: boolean; home: { target: [number, number, number]; bearing: number; tilt: number; dist: number } | null } = { on: false, ready: false, home: null };
 /** The flow's head: the moving snow within this many meters of its front. */
 const HEAD_DEPTH = 150;
-/** Wall seconds the chase camera takes to ease out as the avalanche grows, and the furthest it goes (m). */
+/** Wall seconds the chase camera takes to ease out as the avalanche grows, and the farthest it goes (m). */
 const ZOOM_EASE = 2;
 const ZOOM_MAX = 5000;
-let headDir: [number, number] | null = null; // the way the head runs, as last given to the GPU
 // the head as last read: where, when (the run's clock) and how fast it moves (smoothed)
 let headTrack: { t: number; x: number; z: number; vx: number; vz: number } | null = null;
 // where the chase camera is heading for, eased once before the camera eases after it, and the side
@@ -130,12 +129,14 @@ function fmt(n: number, d = 0) {
   return n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 
+let toastTimer = 0;
+
 function toast(msg: string, ms = 3500) {
   const t = $("toast");
   t.textContent = msg;
   t.classList.add("on");
-  clearTimeout((t as unknown as { _h: number })._h);
-  (t as unknown as { _h: number })._h = window.setTimeout(() => t.classList.remove("on"), ms);
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => t.classList.remove("on"), ms);
 }
 
 function loading(msg: string | null) {
@@ -239,7 +240,7 @@ function pick(x: number, y: number): [number, number] | null {
   return null;
 }
 
-/** The release area under (u, v), or the nearest within 60 m; -1 for none. */
+/** The release area under (u, v), or the nearest in the 120 m square around it; -1 for none. */
 function slopeAt(u: number, v: number): number {
   const g = manifest.grid;
   const c = Math.floor(u / g.dx), r = Math.floor(v / g.dx);
@@ -277,27 +278,29 @@ async function slopeWindow(k: number, grow: number): Promise<Win> {
     c0 = Math.max(0, c0 - Math.ceil(add / 2));
     c1 = Math.min(g.nx, c0 + minSize);
   }
-  const halo = haloFor(SIGMA_M / g.dx);
+  const sigma = manifest.atlas.curvature_sigma_m;
+  const halo = haloFor(sigma / g.dx);
   const cr0 = Math.max(0, r0 - halo), cr1 = Math.min(g.ny, r1 + halo);
   const cc0 = Math.max(0, c0 - halo), cc1 = Math.min(g.nx, c1 + halo);
   const crop = await tiles.region(cr0, cr1, cc0, cc1);
   const cnx = cc1 - cc0, cny = cr1 - cr0;
   const nx = c1 - c0, ny = r1 - r0;
-  const d = derivatives(crop, cnx, cny, g.dx, SIGMA_M, r0 - cr0, c0 - cc0, nx, ny);
+  const d = derivatives(crop, cnx, cny, g.dx, sigma, r0 - cr0, c0 - cc0, nx, ny);
   const b = new Float32Array(nx * ny);
   for (let i = 0; i < ny; i++) b.set(crop.subarray((r0 - cr0 + i) * cnx + (c0 - cc0), (r0 - cr0 + i) * cnx + (c0 - cc0) + nx), i * nx);
   return { nx, ny, dx: g.dx, u0: c0 * g.dx, v0: r0 * g.dx, b, ter: d.ter, cos: d.cos, r0, c0, edges: { n: r0 === 0, s: r1 === g.ny, w: c0 === 0, e: c1 === g.nx } };
 }
 
 function synthWindow(s: Synth): Win {
-  const d = derivatives(s.z, s.nx, s.ny, s.dx, SIGMA_M, 0, 0, s.nx, s.ny);
+  const d = derivatives(s.z, s.nx, s.ny, s.dx, manifest.atlas.curvature_sigma_m, 0, 0, s.nx, s.ny);
   return { nx: s.nx, ny: s.ny, dx: s.dx, u0: 0, v0: 0, b: s.z, ter: d.ter, cos: d.cos, r0: 0, c0: 0, edges: { n: true, s: true, w: true, e: true } };
 }
 
 function caseWindow(c: data.CaseInfo, z: Float32Array): Win {
-  const halo = haloFor(SIGMA_M / c.dx);
+  const sigma = manifest.atlas.curvature_sigma_m;
+  const halo = haloFor(sigma / c.dx);
   const nx = c.nx - 2 * halo, ny = c.ny - 2 * halo;
-  const d = derivatives(z, c.nx, c.ny, c.dx, SIGMA_M, halo, halo, nx, ny);
+  const d = derivatives(z, c.nx, c.ny, c.dx, sigma, halo, halo, nx, ny);
   const b = new Float32Array(nx * ny);
   for (let i = 0; i < ny; i++) b.set(z.subarray((halo + i) * c.nx + halo, (halo + i) * c.nx + halo + nx), i * nx);
   const g = manifest.grid;
@@ -336,7 +339,7 @@ function cloudGeom(w: Win): CloudGeom {
 async function startSlope(k: number, opts: { fly?: boolean; grow?: number } = {}) {
   const my = ++starting;
   const s = settings();
-  $("status").textContent = "Fetching the 10 m terrain round that slope…";
+  $("status").textContent = "Fetching the 10 m terrain around that slope…";
   const win = await slopeWindow(k, opts.grow ?? 0);
   if (my !== starting) return;
   const g = manifest.grid;
@@ -368,7 +371,7 @@ async function startSlope(k: number, opts: { fly?: boolean; grow?: number } = {}
   if (opts.fly !== false && !TEST) frameRun(k);
 }
 
-/** Fly so the whole path of slope k (as the atlas ran it) is in view, from three quarters down the slope. */
+/** Fly to a view of slope k's whole path, as the atlas ran it. */
 function frameRun(k: number) {
   const dx = manifest.grid.dx;
   const r0 = Math.min(slopes.get("box_r0", k), slopes.get("path_r0", k)), r1 = Math.max(slopes.get("box_r1", k), slopes.get("path_r1", k));
@@ -380,14 +383,14 @@ function frameRun(k: number) {
 
 function aim(u: number, v: number, aspect: number, dist: number) {
   const z = heightAt(u, v) ?? 2500;
-  // two three-quarter views down the slope; take the one the sun lights from the side (relief shows),
-  // and failing that the one nearer where the camera is now
+  // two views from downhill, 65 degrees to either side of the fall line; prefer the one with the sun to
+  // the side, which shows the relief, then the one nearer the current bearing
   const a = (aspect + 65) % 360, b = (aspect + 295) % 360;
   const ang = (x: number, y: number) => Math.abs((((x - y) % 360) + 540) % 360 - 180);
   const sunAz = sunAt(Number($<HTMLInputElement>("sun").value)).az;
   const side = (x: number) => Math.abs(ang(x, sunAz) - 105);
   const off = (x: number) => side(x) * 3 + ang(x, cam.pose.bearing);
-  // a tall, narrow screen sees less across, so stand further back
+  // a narrow screen shows less width, so move back
   const aspectRatio = canvas.clientWidth / Math.max(1, canvas.clientHeight);
   cam.flyTo({ target: [u, z, v], dist: dist * Math.max(1, 1.25 / aspectRatio), bearing: off(a) < off(b) ? a : b, tilt: 46 });
 }
@@ -425,9 +428,9 @@ function startDisc(u: number, v: number) {
   begin({ kind: "disc", k: -1, at: [u, v], win: w, h0, mu, xi, coh: s.coh, depth: s.depth, volume, grow: 0, atlasLike: false });
   if (!TEST && !(prev && prev.kind === "disc" && prev.at[0] === u && prev.at[1] === v)) {
     const aspect = ((Math.atan2(-w.ter[k * 5], w.ter[k * 5 + 1]) * 180) / Math.PI + 360) % 360;
-    const dh = 700; // look a little way down the fall line from the slab
+    const ahead = 700; // m down the fall line from the slab, where the view is centered
     const a = (aspect * Math.PI) / 180;
-    aim(u + Math.sin(a) * dh, v - Math.cos(a) * dh, aspect, 4200);
+    aim(u + Math.sin(a) * ahead, v - Math.cos(a) * ahead, aspect, 4200);
   }
 }
 
@@ -472,7 +475,7 @@ function setFriction(mu: number, xi: number) {
 }
 
 function begin(r: Omit<Run, "T" | "playing" | "skip" | "over" | "status" | "result" | "cloudMax" | "cloudMissed" | "noCloudSaid">) {
-  const ok = solver.start({ nx: r.win.nx, ny: r.win.ny, dx: r.win.dx, ter: r.win.ter, h0: r.h0, mu: r.mu, xi: r.xi, cohesionPa: r.coh, tMax: T_MAX, stopFrac: manifest.atlas.stop_frac, minTime: 5 });
+  const ok = solver.start({ nx: r.win.nx, ny: r.win.ny, dx: r.win.dx, ter: r.win.ter, h0: r.h0, mu: r.mu, xi: r.xi, cohesionPa: r.coh, tMax: manifest.atlas.t_max_s, stopFrac: manifest.atlas.stop_frac, minTime: 5 });
   if (!ok) {
     toast("Nothing to release there.");
     return;
@@ -492,7 +495,6 @@ function begin(r: Omit<Run, "T" | "playing" | "skip" | "over" | "status" | "resu
   chase.on = follow && !TEST;
   chase.ready = false;
   chase.home = null;
-  headDir = null;
   headTrack = null;
   camGoal = null;
   camSide = 0;
@@ -532,7 +534,8 @@ async function finishRun() {
   const r = run;
   r.over = true; // no more steps, and no second call from the next frame
   const st = solver.latest!;
-  // the flow reached the window's edge somewhere the terrain goes on: run again in a bigger window
+  // the flow reached the window's edge somewhere the terrain goes on: run again with 160 more cells on
+  // each side, unless the window already has 1.2 million
   const e = r.win.edges;
   const blocked = (st.hitEdge & 1 && !e.n) || (st.hitEdge & 2 && !e.s) || (st.hitEdge & 4 && !e.w) || (st.hitEdge & 8 && !e.e);
   if (blocked && r.kind === "slope" && r.win.nx * r.win.ny < 1_200_000) {
@@ -553,7 +556,7 @@ async function finishRun() {
 function report() {
   const r = run!;
   const m = r.result!;
-  const ended = m.stopped ? `It stopped after ${fmt(m.duration)} s.` : `It was still moving at ${fmt(T_MAX)} s: a long slope steeper than the friction angle, where this flow law keeps it sliding.`;
+  const ended = m.stopped ? `It stopped after ${fmt(m.duration)} s.` : `It was still moving at ${fmt(manifest.atlas.t_max_s)} s: a long slope steeper than the friction angle, where this flow law keeps it sliding.`;
   let html = `<p class="ended">${ended}${m.left ? " Some of it ran off the edge of the terrain." : ""}</p>`;
   html += `<dl class="nums">`;
   if (r.kind === "case") {
@@ -572,7 +575,7 @@ function report() {
     }
   } else if (r.kind === "case") {
     const c = manifest.cases.ingraham2010;
-    const cpu = c.cpu_run as Record<string, number>;
+    const cpu = c.cpu_run;
     html += `<p class="cmp">The Park Service's account: crown at 12,500 ft (${fmt(c.crown_z)} m), debris to 11,200 ft (${fmt(c.reported_toe_z)} m), a fall of ${fmt(c.crown_z - c.reported_toe_z)} m (the dashed line marks that height).`;
     if (r.atlasLike) html += ` My CPU run of the same slab: lowest point ${fmt(cpu.toe_reached_z)} m, debris toe ${fmt(cpu.debris_toe_z)} m, fastest ${fmt(cpu.max_speed, 1)} m/s, ${fmt(cpu.time_s)} s.`;
     html += ` A re-run of a documented avalanche is a sanity check, not a calibration.</p>`;
@@ -580,15 +583,12 @@ function report() {
   $("results").innerHTML = html;
 }
 
-/** A cloud smaller than this many of its 20 m cells (8,000 m²) is a speck from where the camera stands. */
+/** A cloud with fewer cells than this (8,000 m² on the 10 m terrain) is too small to notice. */
 const SPECK = 20;
 
-/** Say so when a run throws up little or no powder cloud, so it doesn't look as if the cloud failed to
- * load: the cloud model takes up snow only where the flow runs faster than 10 m/s over ground gentle
- * enough to hold new snow, and many small, slow slabs never do (16 of 40 random slopes made none or a
- * speck). Only once the cloud has caught up with the end of the dense flow, and not when the
- * cloud was off for part of the run or the run was skipped to its end: the cloud then sees little of
- * the fast flow. */
+/** Say so when a run raises little or no powder cloud, so it doesn't look like a fault. Waits until the cloud
+ * has caught up with the end of the dense flow. Says nothing when the cloud was off for part of the run or the
+ * run was skipped to its end, since the cloud then missed some of the fast flow. */
 function noCloudNote(r: Run) {
   if (r.noCloudSaid || !r.result || r.skip || r.cloudMissed || r.cloudMax >= SPECK) return;
   const cs = cloud.latest;
@@ -662,7 +662,7 @@ let last = performance.now();
 let lastHover = 0;
 
 // The dyn speed-up: dynamic resolution. Every half second the median frame is set against a budget: the
-// GPU's own time a frame where the browser offers timestamp queries (Chrome does), against 14 ms;
+// GPU's own time per frame where the browser offers timestamp queries (Chrome does), against 14 ms;
 // otherwise the interval between frames, against 60 fps with 15% to spare. Over it, the drawing size
 // steps down toward what would fit if the cost went with the pixels, never below DYN_MIN of the full
 // size each way; once frames have been well inside it for a second, it steps back up by 10%. The browser
@@ -670,9 +670,6 @@ let lastHover = 0;
 const DYN_MIN = 0.5;
 let dynScale = 1;
 const frameStats = { times: [] as number[], gpu: [] as number[], since: 0, good: 0, last: 0, drawn: 0, shown: { ival: 0, drawn: 0, gpu: -1 } };
-/** Frames drawn and frames left out (the idle speed-up) since the page opened, for checks. */
-const frameCount = { drawn: 0, skipped: 0 };
-(window as unknown as { __frames: typeof frameCount }).__frames = frameCount;
 /** Timestamps before a frame's first pass and after its last, read back a frame or two later. */
 let gpuTimer: { qs: GPUQuerySet; res: GPUBuffer; rbs: { buf: GPUBuffer; busy: boolean }[] } | null = null;
 
@@ -695,7 +692,7 @@ function dynUpdate(now: number) {
   st.drawn = 0;
   st.since = now;
   if (SHOW_FPS) showFps();
-  if (!SPEED.dyn || TEST) return;
+  if (!SPEEDUPS.dyn || TEST) return;
   const budget = useGpu ? 14 : (1000 / 60) * 1.15;
   const low = useGpu ? 9 : (1000 / 60) * 1.05;
   if (med > budget) {
@@ -709,7 +706,7 @@ function dynUpdate(now: number) {
   } else st.good = 0;
 }
 
-/** ?fps=1: the interval between frames, how many were drawn, the GPU's own time a frame (where the
+/** ?fps=1: the interval between frames, how many were drawn, the GPU's own time per frame (where the
  * browser has timestamp queries) and the drawing size, at the right edge; updated twice a second. */
 function showFps() {
   let el = document.getElementById("fps");
@@ -739,7 +736,7 @@ function frame(now: number) {
   cam.update(now);
   streamNear();
   dynUpdate(now);
-  const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP) * (SPEED.dyn ? dynScale : 1);
+  const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP) * (SPEEDUPS.dyn ? dynScale : 1);
   const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
   const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
   if (canvas.width !== w || canvas.height !== h) {
@@ -755,7 +752,7 @@ function frame(now: number) {
   if (r && !r.over) {
     const st = solver.latest;
     const ts = st ? st.t : 0;
-    if (TEST || r.skip) r.T = T_MAX;
+    if (TEST || r.skip) r.T = manifest.atlas.t_max_s;
     else if (r.playing) r.T = Math.min(r.T + dtf * speed, ts + Math.max(0.25, dtf * speed * 2));
     const dtEst = st && st.dt > 0 ? st.dt : 0.05;
     const need = Math.ceil(Math.max(0, r.T - ts) / dtEst) + 2;
@@ -799,19 +796,18 @@ function frame(now: number) {
     if (!r.over) soundClock = Math.max(soundClock, r.T);
     else if (live) soundClock += Math.min(dtf * speed, 0.5);
     const cs = cloud.latest;
-    if (cs && !r.over) {
-      // the power the speed-squared part of Voellmy's friction (turbulence and collisions in the
-      // flow) takes out of it, over the density: g u³ / ξ summed over the cells. The dry part,
-      // snow sliding on snow, is left out: a big slow mass loses much power to it, quietly. The
-      // sound comes from where that power is spent: the front while the front runs fast.
+    if (cs?.power && !r.over) {
+      // the power the speed-squared part of Voellmy's friction takes out of the flow, over the density:
+      // g u³ / ξ summed over the cells. The dry part is left out. The sound comes from where that power
+      // is spent.
       const p = (9.81 * cs.cube * r.win.dx * r.win.dx) / r.xi;
-      const at = cs.power ?? { x: cs.x, z: cs.z, spread: cs.spread };
+      const at = cs.power;
       sound.push({ t: cs.tDense, x: at.x, y: (heightAt(at.x, at.z) ?? 0) + 10, z: at.z, p, speed: cs.speed, spread: at.spread });
     }
     if (r.over) sound.end();
     sound.frame({ t: soundClock, eye: view.eye, right: view.right, live, dt: dtf });
   } else sound.frame(null);
-  if (SPEED.idle) {
+  if (SPEEDUPS.idle) {
     // nothing to draw if nothing that shows has changed: no run under way, no GPU work queued, no cloud
     // still moving, nothing the renderer put off, and the camera, the canvas, the hover and the
     // renderer's inputs as they were
@@ -819,21 +815,18 @@ function frame(now: number) {
     const p = cam.pose;
     const sig = [p.target[0], p.target[1], p.target[2], p.dist, p.bearing, p.tilt, canvas.width, canvas.height, hover, r ? `${r.kind}${r.k}${r.at}${r.over}` : "-", colorMode, cloudOn, renderer.version, scene].join("|");
     if (!busy && sig === lastSig) {
-      frameCount.skipped++;
-      hud(now);
+      hud();
       requestAnimationFrame(frame);
       return;
     }
     lastSig = sig;
   }
   frameStats.drawn++;
-  frameCount.drawn++;
   renderer.draw(enc, view, {
     hover,
     selected: r && r.kind === "slope" ? r.k + 1 : 0,
     flow: !!r,
     over: !!r && r.over,
-    path: !!r,
     colorMode,
     contourZ: scene === "ingraham" && r?.kind === "case" ? manifest.cases.ingraham2010.reported_toe_z : null,
     simT: r ? (r.over ? r.status?.t ?? 0 : solver.latest?.t ?? 0) : 0,
@@ -863,12 +856,12 @@ function frame(now: number) {
   }
   after?.();
   afterCloud?.();
-  hud(now);
+  hud();
   requestAnimationFrame(frame);
 }
 
-/** Tell the next readings which way the flow's head runs: from the body's center toward the head
- * once they're apart, before that the flow's own heading. The front the last reading found, less
+/** Set the direction the next readings look for the flow's head in: from the body's center toward the
+ * head once they're apart, before that the flow's own heading. The front the last reading found, less
  * HEAD_DEPTH, is where the head starts. */
 function aimHead() {
   const st = cloud.latest;
@@ -884,12 +877,10 @@ function aimHead() {
   }
   const L = Math.hypot(dx, dz);
   if (!st || L < 1e-6) {
-    headDir = null;
-    cloud.aim(0, 1, -1e9); // no way yet: all the moving snow is the head
+    cloud.aim(0, 1, -1e9); // no direction yet: all the moving snow is the head
     return;
   }
-  headDir = [dx / L, dz / L];
-  cloud.aim(headDir[0], headDir[1], st.front !== null ? st.front - HEAD_DEPTH : -1e9);
+  cloud.aim(dx / L, dz / L, st.front !== null ? st.front - HEAD_DEPTH : -1e9);
   // how fast the head moves, from its readings a little apart in the run's time
   if (st.head) {
     const h = headTrack;
@@ -900,7 +891,7 @@ function aimHead() {
       let vx = (st.head.x - h.x) / dt;
       let vz = (st.head.z - h.z) / dt;
       const sp = Math.hypot(vx, vz);
-      if (sp > 80) {
+      if (sp > 80) { // m/s: the reading has moved to another part of the flow
         vx *= 80 / sp;
         vz *= 80 / sp;
       }
@@ -931,14 +922,12 @@ function followCam(dtf: number) {
   if (!camGoal) camGoal = { x: p.target[0], y: p.target[1], z: p.target[2], b: p.bearing, d: p.dist, t: p.tilt, fx: p.target[0], fz: p.target[2] };
   const g = camGoal;
   const turn = (from: number, to: number) => ((((to - from) % 360) + 540) % 360) - 180;
-  // Every part of the pose eases twice in a row toward what it wants: once into camGoal, and again
-  // from there into the pose. A sudden change in what it wants (a new side to watch from, a ridge in
-  // the way, the avalanche lengthening) then starts and stops the camera gently instead of jolting it.
+  // Each part of the pose is eased twice, into camGoal and from there into the pose, so a sudden change
+  // of goal starts and stops the camera smoothly.
   const k1 = 1 - Math.exp(-dtf / 0.4); // where it looks, and easing in
   const k2 = 1 - Math.exp(-dtf / 0.5); // the side it looks from
   const kOut = 1 - Math.exp(-dtf / (ZOOM_EASE / 2)); // easing out, slowly, as the avalanche grows
-  // while the snow runs, work out what it wants; once it slows, the camera eases on to where it was
-  // going and glides to a stop
+  // while the snow runs, work out the goal; once it slows, the camera eases on to the last one
   if (st.weight > 0 && st.speed >= 3) {
     // the head, and how fast it moves (the whole flow's mean until the head has been read twice)
     const hx = st.head?.x ?? st.x;
@@ -961,14 +950,14 @@ function followCam(dtf: number) {
     const tz = (back.z + fz) / 2;
     const ty = heightAt(tx, tz) ?? g.y;
     // from the side and a little ahead (70 degrees off the head's heading), on the side the camera is
-    // on already, unless the other side is a good deal nearer
+    // on already, unless the other side is 40 degrees nearer
     const heading = (Math.atan2(vx, -vz) * 180) / Math.PI;
     const a = Math.abs(turn(p.bearing, heading + 70));
     const b = Math.abs(turn(p.bearing, heading - 70));
     if (camSide === 0) camSide = a < b ? 1 : -1;
     else if (camSide === 1 && b + 40 < a) camSide = -1;
     else if (camSide === -1 && a + 40 < b) camSide = 1;
-    // near enough to see the snow well (600 to 1,200 m, further the faster it runs), and far enough
+    // near enough to see the snow well (600 to 1,200 m, farther the faster it runs), and far enough
     // to have all of it in view
     const nearD = Math.min(1200, Math.max(600, 420 + 13 * Math.max(hs, st.speed)));
     const ground = (x: number, z: number): [number, number, number] => [x, (heightAt(x, z) ?? p.target[1]) + 30, z];
@@ -982,10 +971,9 @@ function followCam(dtf: number) {
   p.target = [p.target[0] + (g.x - p.target[0]) * k1, p.target[1] + (g.y - p.target[1]) * k1, p.target[2] + (g.z - p.target[2]) * k1];
   p.bearing = (p.bearing + turn(p.bearing, g.b) * k2 + 360) % 360;
   p.dist += (g.d - p.dist) * (g.d > p.dist ? kOut : k1);
-  // As low as 15 degrees, so the cloud stands up against what's behind it; raised just enough that
-  // the eye stays well above the ground and no ridge hides the middle of the avalanche or its front.
-  // It eases up to that quickly and back down slowly. (Stepping up whenever the view is
-  // blocked, and sinking back every frame, would make it hop along ridgelines.)
+  // As low as 15 degrees, so the cloud stands out against what's behind it, raised just enough that the
+  // eye clears the ground and no ridge hides the avalanche's middle or front. It rises quickly and sinks
+  // slowly, so it doesn't bob along ridgelines.
   const fy = heightAt(g.fx, g.fz) ?? p.target[1];
   const sightOf = (q: number[]) => {
     const e = cam.eye();
@@ -1038,14 +1026,7 @@ function followCam(dtf: number) {
  * quarters of the way from the middle of the view to its edge. */
 function fitDistance(points: [number, number, number][]): number {
   const p = cam.pose;
-  const b = (p.bearing * Math.PI) / 180;
-  const t = (p.tilt * Math.PI) / 180;
-  const f = [-Math.cos(t) * Math.sin(b), -Math.sin(t), Math.cos(t) * Math.cos(b)]; // from the eye to the target
-  const rl = Math.hypot(f[2], f[0]) || 1;
-  const r = [-f[2] / rl, 0, f[0] / rl];
-  const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
-  const tanY = Math.tan(cam.fovy / 2);
-  const tanX = tanY * (canvas.clientWidth / Math.max(1, canvas.clientHeight));
+  const { right: r, up: u, fwd: f, tanX, tanY } = cam.view(canvas.clientWidth / Math.max(1, canvas.clientHeight));
   const m = 0.75;
   let d = 0;
   for (const q of points) {
@@ -1058,11 +1039,11 @@ function fitDistance(points: [number, number, number][]): number {
   return d;
 }
 
-function hud(now: number) {
+function hud() {
   const r = run;
   const st = r && !r.over ? solver.latest : r?.status ?? null;
   if (r && st) {
-    const t = Math.min(st.t, T_MAX);
+    const t = Math.min(st.t, manifest.atlas.t_max_s);
     $("clock").textContent = `${fmt(t, 1)} s`;
     $("live").textContent = r.over ? "" : `moving at up to ${fmt(st.speedNow, 0)} m/s · fastest so far ${fmt(st.maxSpeed, 0)} m/s`;
   } else if (!r) {
@@ -1071,15 +1052,14 @@ function hud(now: number) {
   }
   // the summit's name
   const lab = $("summit");
-  if (manifest && (scene === "rainier" || scene === "ingraham")) {
+  if (scene === "rainier" || scene === "ingraham") {
     const sm = manifest.summit;
-    const p = cam.project([sm.x, 4392, sm.y], canvas.clientWidth, canvas.clientHeight);
+    const p = cam.project([sm.x, SUMMIT_Z, sm.y], canvas.clientWidth, canvas.clientHeight);
     if (p) {
       lab.style.transform = `translate(${p[0]}px, ${p[1]}px)`;
       lab.style.display = "";
     } else lab.style.display = "none";
   } else lab.style.display = "none";
-  void now;
 }
 
 function updatePlay() {
@@ -1110,22 +1090,20 @@ function testNext(r: Run) {
   } else {
     testRows.push({ kind: "disc", drop: m.drop, reach: m.reach, max_speed: m.maxSpeed, duration: m.duration, stopped: m.stopped });
   }
-  const w = window as unknown as { __rows: unknown[]; __done: boolean; __t0: number; __ms: number };
+  const w = window as unknown as { __rows: unknown[]; __done: boolean };
   w.__rows = testRows;
   const k = testQueue.shift();
   if (k === undefined) {
     w.__done = true;
-    w.__ms = performance.now() - w.__t0;
     return;
   }
   void startSlope(k, { fly: false });
 }
 
 function startTests() {
-  const w = window as unknown as { __rows: unknown[]; __done: boolean; __t0: number };
+  const w = window as unknown as { __rows: unknown[]; __done: boolean };
   w.__rows = testRows;
   w.__done = false;
-  w.__t0 = performance.now();
   if (TEST === "parity") {
     const n = Number(params.get("n") ?? 40);
     const N = slopes.n;
@@ -1149,7 +1127,7 @@ async function main() {
   if (!navigator.gpu) return noGpu();
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
   if (!adapter) return noGpu();
-  const timing = (SPEED.dyn || SHOW_FPS) && adapter.features.has("timestamp-query");
+  const timing = (SPEEDUPS.dyn || SHOW_FPS) && adapter.features.has("timestamp-query");
   device = await adapter.requestDevice({
     requiredFeatures: timing ? ["timestamp-query"] : [],
     requiredLimits: { maxStorageBufferBindingSize: Math.min(adapter.limits.maxStorageBufferBindingSize, 256 * 1024 * 1024), maxBufferSize: Math.min(adapter.limits.maxBufferSize, 256 * 1024 * 1024) },
@@ -1166,19 +1144,14 @@ async function main() {
     toast(`The graphics device was lost (${info.message || info.reason}). Reload the page.`, 60000);
   });
   device.addEventListener("uncapturederror", (e) => console.error("WebGPU:", (e as GPUUncapturedErrorEvent).error.message));
-  try {
-    (window as unknown as { __adapter: GPUAdapterInfo }).__adapter = adapter.info;
-  } catch {
-    /* not every browser has it */
-  }
+  (window as unknown as { __adapter: GPUAdapterInfo }).__adapter = adapter.info;
   renderer = new Renderer(device, canvas, TIER);
   solver = new Solver(device);
   cloud = new Cloud(device);
   renderer.cloud = cloud;
   (window as unknown as { __cloud: Cloud }).__cloud = cloud;
-  (window as unknown as { __sound: Sound }).__sound = sound;
   (window as unknown as { __cam: OrbitCamera }).__cam = cam;
-  // for checks: the run's flow now, the chase's state, and the ground's height
+  // for checks: the run's flow at this moment, the ground's height, and the run itself
   Object.assign(window, {
     __flow: async () => {
       const r = run;
@@ -1186,7 +1159,6 @@ async function main() {
       const f = await solver.readFields();
       return { nx: r.win.nx, ny: r.win.ny, dx: r.win.dx, u0: r.win.u0, v0: r.win.v0, U: f.U, over: r.over, t: solver.latest?.t ?? 0 };
     },
-    __chase: chase,
     __heightAt: heightAt,
     __run: () => run,
   });
@@ -1208,7 +1180,7 @@ async function main() {
     setSun();
   }
   const first = (params.get("scene") as Scene) || "rainier";
-  const camParam = params.get("cam"); // x,z,dist,bearing,tilt (world meters and degrees), for checks
+  const camParam = params.get("cam"); // x,z,dist,bearing,tilt (world meters and degrees)
   await setScene(["rainier", "cone", "gully", "ingraham"].includes(first) ? first : "rainier");
   if (camParam) {
     const [cx, cz, dist, bearing, tilt] = camParam.split(",").map(Number);
@@ -1307,7 +1279,7 @@ function wire() {
   });
   document.addEventListener("visibilitychange", () => {
     sound.visible(!document.hidden);
-    lastSig = ""; // draw the next frame whatever: the page may have lost what it last showed
+    lastSig = ""; // force a redraw: a hidden page may have lost its last frame
   });
   window.addEventListener("resize", () => (lastSig = ""));
   $<HTMLInputElement>("follow").addEventListener("change", (e) => {
@@ -1319,7 +1291,7 @@ function wire() {
 
 /** Keep the exact 10 m terrain under the part of the view nearest the camera. */
 function streamNear() {
-  if (!manifest || !(scene === "rainier" || scene === "ingraham") || nearBusy || TEST) return;
+  if (!(scene === "rainier" || scene === "ingraham") || nearBusy || TEST) return;
   if (cam.pose.dist > NEAR_DIST) {
     if (near) {
       near = null;

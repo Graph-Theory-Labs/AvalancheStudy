@@ -1,22 +1,17 @@
-// The avalanche's sound. It is made up: not recorded, and not simulated. It is filtered noise whose
-// loudness follows the power that the speed-squared part of the solver's friction (Voellmy's turbulence
-// and collisions) takes out of the moving snow, with a fixed share of it taken to become sound. The roar
-// brightens with the snow's speed. The sound leaves the moving snow's center at the speed of sound, so it
-// reaches the camera late (about 3 s a kilometer of the run's clock), weaker with distance, and duller,
-// as air soaks up high notes over long distances. It only reads the numbers the follow camera reads, and
-// never touches the solver.
+// The avalanche's sound: filtered noise, neither recorded nor simulated. Its loudness follows the power that
+// the speed-squared part of Voellmy friction takes out of the flow, and it brightens with the flow's speed. It
+// travels to the camera at the speed of sound, so it arrives late, and quieter and duller with distance.
 
-type V3 = [number, number, number];
 type F32 = Float32Array<ArrayBuffer>;
 
 export interface Sample {
   t: number; // the run's clock, s
-  x: number; // the moving snow's center, weighted by its momentum (world meters: x east, y up, z south)
+  x: number; // where the friction's power is spent, on average (world meters: x east, y up, z south)
   y: number;
   z: number;
   p: number; // the power its speed-squared friction takes out of it, over its density, m⁵/s³
-  speed: number; // its speed, weighted the same way, m/s
-  spread: number; // how far the moving snow lies from that center (rms), m
+  speed: number; // the flow's mean speed, weighted by momentum, m/s
+  spread: number; // rms distance of that power from the point, m
 }
 
 export interface Listener {
@@ -28,10 +23,10 @@ export interface Listener {
 }
 
 /** The speed of sound in air at about -5 °C, m/s. */
-export const C_SOUND = 330;
+const C_SOUND = 330;
 /** A flow losing this much power to its speed-squared friction (over its density) sounds at the
  * reference level from R_REF meters. Sound power is taken as a fixed share of that. */
-export const P_REF = 4e5;
+const P_REF = 4e5;
 const R_REF = 1000;
 
 // the layers' levels at the reference (about -18 dBFS together, so close passes and knocks have
@@ -42,13 +37,13 @@ const HISS = 0.2;
 const IMPACT = 0.25;
 const CRACK = 0.4;
 const A_MAX = 3;
-/** Knocks a second of the run's clock from a flow at the reference power, moving fast. */
+/** Knocks per second of the run's clock from a flow at the reference power, moving fast. */
 const IMPACT_RATE = 7;
 
-/** Air soaks up high notes. ISO 9613-1 gives about 3.7 dB a kilometer at 1 kHz (10 °C, 70% humidity),
- * rising roughly as the 1.6th power of the frequency between 1 and 4 kHz. The roll-off is put where
- * the loss reaches 3 dB. */
-export function airCutoff(r: number): number {
+/** Low-pass cutoff (Hz) for air absorption over ``r`` meters. ISO 9613-1 gives about 3.7 dB per kilometer at
+ * 1 kHz (10 °C, 70% humidity), rising roughly as the 1.6th power of the frequency between 1 and 4 kHz. The
+ * cutoff is put where the loss reaches 3 dB. */
+function airCutoff(r: number): number {
   const km = Math.max(r, 1) / 1000;
   return Math.min(16000, Math.max(160, 1000 * Math.pow(3 / (3.7 * km), 1 / 1.6)));
 }
@@ -66,7 +61,6 @@ interface Graph {
   pan: StereoPannerNode;
   send: GainNode;
   master: GainNode;
-  out: GainNode;
   body: Chain & { lp: BiquadFilterNode };
   sub: Chain;
   hiss: Chain;
@@ -81,14 +75,12 @@ interface Graph {
 
 export class Sound {
   on = true;
-  /** Per-frame numbers, kept while a check asks for them (set it to []). */
-  log: Record<string, number>[] | null = null;
   private ctx: AudioContext | null = null;
   private g: Graph | null = null;
   private hist: Sample[] = [];
-  private playing = false; // a run is under way (or its sound is still on its way)
-  private ended = false; // the flow has stopped: no more samples
-  private done = false; // and the last of it has reached the camera
+  private playing = false; // a run's sound is playing or still due
+  private ended = false; // the flow has stopped
+  private done = false; // the last of the sound has arrived
   private heard = -Infinity; // the run's time now reaching the camera; it never goes back
   private crackDue = false;
   private volume = 0;
@@ -132,15 +124,6 @@ export class Sound {
     else if (this.on) void ctx.resume().catch(() => undefined);
   }
 
-  get context(): AudioContext | null {
-    return this.ctx;
-  }
-
-  /** What plays, after the limiter (for checks to listen to). */
-  get output(): AudioNode | null {
-    return this.g?.out ?? null;
-  }
-
   /** A new run: forget the last one, and arm the crack of the slab letting go. */
   begin(volume: number) {
     this.hist = [];
@@ -159,7 +142,7 @@ export class Sound {
     }
   }
 
-  /** No run any more (another scene): fade out. */
+  /** The run is gone (another scene): fade out. */
   stop() {
     this.playing = false;
     this.hist = [];
@@ -205,23 +188,17 @@ export class Sound {
     let r = 4000;
     let pan = 0;
     let p = 0;
-    let held = false;
-    let srcX = 0;
-    let srcZ = 0;
     if (live && this.hist.length) {
-      if (!g.running.length) this.startNoise();
+      if (!g.running.length) startNoise(g, this.rnd);
       const before = this.heard;
-      const now2 = this.heardAt(l.t, l.eye);
-      held = now2 < before; // the camera is outrunning the sound: it hears nothing new
-      this.heard = Math.max(before, now2);
+      const arriving = this.heardAt(l.t, l.eye);
+      this.heard = Math.max(before, arriving); // held while the camera outruns the sound
       const t = this.heard;
       if (t >= 0) {
         const s = this.at(t);
-        srcX = s.x;
-        srcZ = s.z;
         const dx = s.x - l.eye[0], dy = s.y - l.eye[1], dz = s.z - l.eye[2];
         r = Math.hypot(dx, dy, dz);
-        const reff = Math.sqrt(r * r + s.spread * s.spread + 900);
+        const reff = Math.sqrt(r * r + s.spread * s.spread + 900); // spread over the flow's size, and never under 30 m
         p = Math.max(0, s.p);
         a = Math.min(A_MAX, Math.sqrt(p / P_REF) * (R_REF / reff));
         sp = s.speed;
@@ -249,17 +226,15 @@ export class Sound {
     const fa = airCutoff(r);
     for (const f of g.air) to(f.frequency, fa, now, 0.1);
     to(g.pan.pan, pan, now, 0.1);
-    // further off, more of what reaches the camera has come around by the mountain's echoes
+    // farther off, more of what reaches the camera has come around by the mountain's echoes
     to(g.send.gain, 0.22 + 0.33 * clamp01(Math.log2(Math.max(r, 300) / 300) / 5), now, 0.2);
     // the master follows playing and pausing; if frames stop coming, it fades by itself
     to(g.master.gain, open ? 1 : 0, now, open ? 0.04 : 0.1);
     if (open) g.master.gain.setTargetAtTime(0, now + 0.6, 0.25);
-    this.log?.push({ ct: now, t: l?.t ?? 0, heard: this.heard, r, p, sp, a, fa, pan, body, sub, hiss, live: live ? 1 : 0, held: held ? 1 : 0, sx: srcX, sz: srcZ });
   }
 
-  /** The run's time whose sound reaches the camera at time ``t``: it left the moving snow when the
-   * snow was a sound's travel away. The snow moves far slower than sound, so this settles in a few
-   * rounds. */
+  /** When the sound reaching the camera at time ``t`` left the snow. Solved by iteration, which settles
+   * quickly because the snow is much slower than sound. */
   private heardAt(t: number, eye: number[]): number {
     let tr = t;
     for (let i = 0; i < 4; i++) {
@@ -288,8 +263,7 @@ export class Sound {
     return { t, x: mix(p.x, q.x), y: mix(p.y, q.y), z: mix(p.z, q.z), p: mix(p.p, q.p), speed: mix(p.speed, q.speed), spread: mix(p.spread, q.spread) };
   }
 
-  /** Blocks and lumps knocking as the snow runs: more of them the more snow and the faster it goes,
-   * each as loud as the distance lets it be. */
+  /** Impacts of snow blocks: more often with more power and speed, quieter with distance. */
   private knocks(p: number, a: number, sp: number, dtRun: number, dt: number, now: number) {
     const g = this.g!;
     if (a < 0.005 || dtRun <= 0) return;
@@ -320,33 +294,6 @@ export class Sound {
     src.start(now + 0.005);
   }
 
-  private startNoise() {
-    startNoise(this.g!, this.rnd);
-  }
-
-  /** For checks: wall milliseconds this machine takes to make ``seconds`` of a loud run's sound
-   * (every layer on, a knock every 0.15 s), offline. */
-  async renderCost(seconds: number): Promise<number> {
-    const fs = 44100;
-    const ctx = new OfflineAudioContext(2, Math.round(seconds * fs), fs);
-    const g = await build(ctx as unknown as AudioContext);
-    startNoise(g, this.rnd);
-    g.master.gain.value = 1;
-    g.body.env.gain.value = BODY;
-    g.sub.env.gain.value = SUB;
-    g.hiss.env.gain.value = HISS;
-    g.air[0].frequency.value = g.air[1].frequency.value = 1200;
-    for (let t = 0.1; t < seconds; t += 0.15) {
-      const src = new AudioBufferSourceNode(ctx, { buffer: g.knocks[Math.floor(this.rnd() * g.knocks.length)] });
-      const amp = new GainNode(ctx, { gain: IMPACT });
-      src.connect(amp).connect(g.sum);
-      src.start(t);
-    }
-    const t0 = performance.now();
-    await ctx.startRendering();
-    return performance.now() - t0;
-  }
-
   private stopNoise(at: number) {
     const g = this.g;
     if (!g) return;
@@ -367,27 +314,27 @@ export class Sound {
 async function build(ctx: AudioContext): Promise<Graph> {
   const fs = ctx.sampleRate;
   const rnd = rng(20261206);
-  const breathe = () => new Promise((res) => setTimeout(res, 0)); // let frames through between pieces
+  const yieldToPage = () => new Promise((res) => setTimeout(res, 0)); // let frames through between pieces
   // 6 s of noise, two channels half alike (some width), looping without a seam
   const n = Math.round(6 * fs);
   const w1 = white(n, rnd), w2 = white(n, rnd);
-  await breathe();
+  await yieldToPage();
   // falling 6 dB an octave above 250 Hz (the roar) and above 70 Hz (the rumble under it)
   const brown = stereo(ctx, loopLowpass(w1, 250, fs), loopLowpass(blend(w1, w2, 0.5), 250, fs), 0.25);
-  await breathe();
+  await yieldToPage();
   const deep = stereo(ctx, loopLowpass(w2, 70, fs), loopLowpass(blend(w2, w1, 0.5), 70, fs), 0.25);
-  await breathe();
+  await yieldToPage();
   const w3 = white(n, rnd);
   const whiteBuf = stereo(ctx, w3, blend(w3, white(n, rnd), 0.5), 0.25);
-  await breathe();
+  await yieldToPage();
   // slow swells (under 1 Hz), different lengths so they never line up
   const swells = [13, 17, 19].map((sec) => swell(ctx, sec, rnd));
-  await breathe();
+  await yieldToPage();
   const knocks = Array.from({ length: 6 }, () => knock(ctx, rnd));
   const crack = crackBuffer(ctx, rnd);
-  await breathe();
+  await yieldToPage();
   const ir = echoes(ctx, rnd);
-  await breathe();
+  await yieldToPage();
 
   const sum = new GainNode(ctx, { gain: 1 });
   const air = [0, 1].map(() => new BiquadFilterNode(ctx, { type: "lowpass", frequency: 2000, Q: 0.6 }));
@@ -425,7 +372,7 @@ async function build(ctx: AudioContext): Promise<Graph> {
   const hissHp = new BiquadFilterNode(ctx, { type: "highpass", frequency: 1800, Q: 0.6 });
   const hiss = chain(hissHp, hissHp, 0.6);
 
-  return { ctx, sum, air, pan, send, master, out, body, sub, hiss, brown, deep, white: whiteBuf, swells, knocks, crack, running: [] };
+  return { ctx, sum, air, pan, send, master, body, sub, hiss, brown, deep, white: whiteBuf, swells, knocks, crack, running: [] };
 }
 
 /** The run's noise and its slow swells, started at random points of their loops. */
@@ -526,7 +473,7 @@ function crackBuffer(ctx: AudioContext, rnd: () => number): AudioBuffer {
   return b;
 }
 
-/** The mountain's echoes: a dark, fading wash with a few late returns off far walls. */
+/** The echoes' impulse response: decaying noise with five late returns. */
 function echoes(ctx: AudioContext, rnd: () => number): AudioBuffer {
   const fs = ctx.sampleRate;
   const n = Math.round(1.8 * fs);

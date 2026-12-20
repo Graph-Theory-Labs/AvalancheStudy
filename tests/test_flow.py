@@ -1,4 +1,4 @@
-"""The flow solver against problems with exact answers."""
+"""The flow solver against problems with known solutions."""
 
 import math
 
@@ -36,7 +36,7 @@ def assert_volume_kept(r):
 
 @pytest.mark.parametrize("az", [0.0, 20.0, 45.0])
 def test_sliding_block(az):
-    """With dry friction only, a block's center of mass moves as a point mass, whichever way the grid lies."""
+    """With dry friction only, a block's center of mass moves as a point mass, at any grid orientation."""
     dx, theta, mu, t = 5.0, 35.0, 0.3, 12.0
     ny, nx = (160, 420) if az == 0 else (360, 360)
     ter = flow.Terrain.from_dem(plane(ny, nx, dx, theta, az), dx, curvature=False)

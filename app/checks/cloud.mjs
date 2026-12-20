@@ -43,7 +43,7 @@ const census = () => page.evaluate(async () => {
   const s = await cl.readState();
   const fl = await window.__flow();
   const st = cl.latest;
-  // the dense snow 10 cm deep or more, on the cloud's grid, and each cloud cell's distance from it
+  // the dense snow 1 cm deep or more, on the cloud's grid, and each cloud cell's distance from it
   const near = new Float32Array(n).fill(1e9);
   let toe = Infinity, denseHa = 0, footHa = 0;
   if (fl) {
@@ -88,9 +88,9 @@ const census = () => page.evaluate(async () => {
     if (H >= 0.5 && phi / Math.max(H, 0.1) >= 1e-7) { bi0 = Math.min(bi0, i); bi1 = Math.max(bi1, i); bj0 = Math.min(bj0, j); bj1 = Math.max(bj1, j); }
   }
   const inBox = (i, j) => bi1 >= 0 && i >= bi0 - 2 && i <= bi1 + 2 && j >= bj0 - 2 && j <= bj1 + 2;
-  let shown = 0, iceShown = 0, offShown = 0;
+  let shown = 0, offShown = 0;
   let ice = 0, settle = 0, edge = 0, drawn = 0, thick = 0, haze = 0, maxH = 0, hW = 0, capped = 0;
-  let spW = 0, maxSp = 0, maxC = 0, cW = 0, off = 0, below = 0, iceDrawn = 0, reach = 0, lowest = Infinity;
+  let spW = 0, maxSp = 0, maxC = 0, cW = 0, off = 0, below = 0, reach = 0, lowest = Infinity;
   const Cs = [];
   for (let i = 0; i < g.ny; i++) for (let j = 0; j < g.nx; j++) {
     const k = i * g.nx + j;
@@ -109,9 +109,9 @@ const census = () => page.evaluate(async () => {
     if (i === 0 && v < 0) edge += phi * -v * g.dx;
     if (i === g.ny - 1 && v > 0) edge += phi * v * g.dx;
     if (H >= 0.5 && C >= 1e-7) {
-      drawn += A; iceDrawn += phi * A;
+      drawn += A;
       if (inBox(i, j)) {
-        shown += A; iceShown += phi * A; Cs.push([C, phi]);
+        shown += A; Cs.push([C, phi]);
         if (near[k] > 200) offShown += A;
         if (near[k] < 1e8) reach = Math.max(reach, near[k]);
         lowest = Math.min(lowest, g.bed[k]);

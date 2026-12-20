@@ -1,29 +1,31 @@
 // The mountain, the release areas, the flow and the powder cloud, lit by a modeled sun and sky.
 //
 // World axes: x east and z south, in meters from the 10 m grid's northwest corner; y up (m).
-// Two surfaces: the overview (the whole mountain at 20 m, with a 20 m normal map whose alpha is
-// an occlusion term) and the patch (the run's own window at full resolution, from the bed the
-// solver uses). The overview leaves a hole where the patch is. Colors are worked in linear light
-// and tone-mapped at the end of each fragment.
+// Four surfaces, finest first: the patch (the run's window, from the bed the solver uses), the 10 m
+// terrain streamed around the camera, the overview (the whole mountain at 20 m, with a normal map whose
+// alpha is an occlusion term) and the land beyond the grid. Under the first two, coarser ground is pushed
+// down out of sight (PUSH); under the overview, the far land isn't drawn. Colors are worked in linear
+// light and tone-mapped at the end of each fragment.
 
 struct Cam {
   viewProj: mat4x4f,
-  lights: array<mat4x4f, 3>, // the sun's views, nearest the camera first: each a square, finer the smaller
+  lights: array<mat4x4f, 3>, // the shadow cascades, finest first
   eye: vec4f,      // w: unused
   sunDir: vec4f,   // xyz toward the sun; w: exposure
   sunColor: vec4f, // the sun's light at the ground (irradiance on a surface facing it)
   skyUp: vec4f,    // the sky's light on a surface facing up
   camRight: vec4f, // w: tan of half the horizontal field of view
   camUp: vec4f,    // w: tan of half the vertical field of view
-  camFwd: vec4f,   // w: 1 when shadows are on
-  params: vec4f,   // x: 1 for the realistic look; y: release areas shown; z: how many of the sun's views; w: depth units a meter
-  shadowTexel: vec4f, // each view's texel (world m)
-  shadowBias: vec4f,  // each view's depth offset (depth units)
+  camFwd: vec4f,   // w: unused
+  params: vec4f,   // x: 1 for the realistic look; y: release areas shown; z: how many shadow cascades; w: their depth units per meter
+  shadowTexel: vec4f, // each cascade's texel (world m)
+  shadowBias: vec4f,  // each cascade's depth offset (depth units)
 }
 
 struct Scene {
   ovNx: u32, ovNy: u32, ovDx: f32, ovStep: u32,
-  labNx: u32, labNy: u32, labDx: f32, flags: u32,  // 1 labels, 2 flow, 4 patch, 8 run over, 16 contour, 32 path, 64 land cover, 128 near, 256 powder cloud, 512 relief noise only where it shows
+  labNx: u32, labNy: u32, labDx: f32, flags: u32,  // flags: 1 labels, 2 flow, 4 patch, 8 run over, 16 contour, 64 land cover,
+                                                   // 128 near, 256 powder cloud, 512 relief noise only where it shows
   hover: u32, selected: u32, colorMode: u32, meshW: u32,
   wU0: f32, wV0: f32, wDx: f32, contourZ: f32,
   wNx: u32, wNy: u32, simT: f32, patchUp: f32, // patchUp: the run's window is drawn this many times finer than the solver's grid
@@ -49,6 +51,7 @@ struct Scene {
 @group(2) @binding(1) var shadowSamp: sampler_comparison;
 
 const PI: f32 = 3.14159265;
+// the air, as in sky.ts
 const BETA_R = vec3f(5.8e-6, 13.5e-6, 33.1e-6);
 const BETA_M: f32 = 12e-6;
 const H_R: f32 = 8000.0;
@@ -188,11 +191,11 @@ fn finish(col: vec3f) -> vec3f {
 
 // ------------------------------------------------------------------ light
 
-// one of the sun's views at ``p``: x the share of the sun reaching it, y how far inside the view the
-// point is (1 well inside, falling to 0 at the edge, where the next view takes over)
+// shadow cascade ``k`` at ``p``: x the share of the sun reaching it, y how far inside the cascade the
+// point is (1 well inside, falling to 0 at the edge, where the next cascade takes over)
 fn cascadeShadow(k: i32, p: vec3f, ng: vec3f, ndl: f32, reach: f32) -> vec2f {
   let texel = cam.shadowTexel[k];
-  // look up a little off the surface, along its own (unrippled) normal, further where the sun grazes it
+  // look up a little off the surface, along its own (unrippled) normal, farther where the sun grazes it
   let q = cam.lights[k] * vec4f(p + ng * texel * (1.0 + 2.0 * (1.0 - ndl)), 1.0);
   let uv = q.xy * vec2f(0.5, -0.5) + vec2f(0.5);
   let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
@@ -210,14 +213,10 @@ fn cascadeShadow(k: i32, p: vec3f, ng: vec3f, ndl: f32, reach: f32) -> vec2f {
 }
 
 // the share of the sun reaching ``p`` on ground whose own normal is ``ng``, drawn as a mesh of ``cell``
-// meters: from the finest of the sun's views that holds it, blended into the next near its edge; lit
-// beyond the last.
-// Where the sun grazes the ground, the mesh's flat triangles shade their neighbors in the sun's views
-// though the smooth ground they stand for is lit: along a ridge's sunlit edge that prints a saw-tooth
-// of the triangles. There, anything nearer than about a cell and a half along the ray to the sun is
-// let through; the ground turning from the sun is darkened by its own slope anyway.
+// meters: from the finest shadow cascade that holds it, blended into the next near its edge; lit beyond
+// the last. Where the sun grazes the ground, the mesh's flat triangles would shade their neighbors and
+// print a sawtooth along ridges, so anything nearer than about 1.5 cells along the ray is ignored there.
 fn shadowAt(p: vec3f, ng: vec3f, cell: f32) -> f32 {
-  if (cam.camFwd.w < 0.5) { return 1.0; }
   let ndl = clamp(dot(ng, normalize(cam.sunDir.xyz)), 0.0, 1.0);
   let reach = 1.5 * cell * (1.0 - smoothstep(0.05, 0.4, ndl));
   var lit = 0.0;
@@ -238,7 +237,7 @@ fn shadeSurface(albedo: vec3f, n: vec3f, p: vec3f, ao: f32, sheen: f32, wrap: f3
   let L = normalize(cam.sunDir.xyz);
   let ndl = clamp((dot(n, L) + wrap) / (1.0 + wrap), 0.0, 1.0);
   let sky = cam.skyUp.rgb * (0.62 + 0.38 * n.y) * ao;
-  // light thrown back by the snow around about onto ground that faces away from the sky
+  // light thrown back by the snow nearby onto ground that faces away from the sky
   let ground = (cam.sunColor.rgb * max(L.y, 0.0) + cam.skyUp.rgb) * 0.75;
   let bounce = ground * (0.5 - 0.5 * n.y) * 0.5 * ao;
   let around = cam.sunColor.rgb * max(L.y, 0.0) * 0.07 * ao;
@@ -282,7 +281,8 @@ fn insideBy(x: f32, z: f32, u0: f32, v0: f32, dx: f32, nx: u32, ny: u32) -> f32 
   return min(min(x - ax, bx - x), min(z - az, bz - z));
 }
 
-// under the run's window, or under the 10 m ground streamed around the camera, by ``cell`` and two of its cells
+// whether (x, z) lies under the run's window, or under the streamed 10 m ground, by at least ``cell`` plus two
+// of its cells
 fn coveredRun(x: f32, z: f32, cell: f32) -> bool {
   return (sc.flags & 4u) != 0u && insideBy(x, z, sc.wU0, sc.wV0, sc.wDx, sc.wNx, sc.wNy) >= cell + 2.0 * sc.wDx;
 }
@@ -315,11 +315,11 @@ fn vsOverview(@builtin(vertex_index) vi: u32) -> VSOut {
   return o;
 }
 
-// The overview in blocks of OV_BLOCK cells (render.ts, the blocks speed-up): one instance a block,
+// The overview in blocks of OV_BLOCK cells (render.ts, the blocks speed-up): one instance per block,
 // drawn every ``step`` cells. Each holds its first column and row, its step, and its neighbors' steps
 // (log2, 8 bits each: north, south, west, east). Its edge points on a side whose neighbor is coarser
-// lie on that neighbor's edge, so blocks of different steps meet without a crack. For the sun's views,
-// bits 16 and up of ``step`` give the view.
+// lie on that neighbor's edge, so blocks of different steps meet without a crack. For the shadow
+// cascades, bits 16 and up of ``step`` give the cascade.
 struct OvBlock { c0: u32, r0: u32, step: u32, nb: u32 }
 @group(0) @binding(11) var<storage, read> ovBlocks: array<OvBlock>;
 const OV_BLOCK: u32 = 64u;
@@ -415,7 +415,7 @@ fn vsFar(@builtin(vertex_index) vi: u32) -> VSOut {
   return o;
 }
 
-// the sun's views: drawn once for each, the view's number given as the instance
+// the shadow cascades: drawn once for each, the cascade's number given as the instance
 @vertex
 fn vsOverviewShadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) k: u32) -> @builtin(position) vec4f {
   return cam.lights[k] * vec4f(overviewPoint(vi), 1.0);
@@ -434,7 +434,7 @@ fn flowCell(c: i32, r: i32) -> f32 {
 // the flow's thickness at point (c, r) of the run's window as drawn: the solver's own cell, or
 // between its cells where the window is drawn finer
 fn flowDepth(c: i32, r: i32) -> f32 {
-  if ((sc.flags & 2u) == 0u || cam.params.x < 0.5 || sc.colorMode != 0u) { return 0.0; }
+  if ((sc.flags & 2u) == 0u || cam.params.x < 0.5) { return 0.0; }
   let k = max(1.0, sc.patchUp);
   if (k < 1.5) { return flowCell(c, r); }
   let fx = f32(c) / k;
@@ -448,7 +448,7 @@ fn flowDepth(c: i32, r: i32) -> f32 {
 
 struct PatchVert { w: vec3f, n: vec3f, h: f32, skirt: f32 }
 
-// one vertex of a grid drawn quad by quad (six vertices a quad); ``flow`` raises it by the run's snow.
+// one vertex of a grid drawn quad by quad (six vertices per quad); ``flow`` raises it by the run's snow.
 // Its normal is taken over ``ns`` cells each way: a grid drawn finer than its data keeps the slopes of
 // the data (a finer, smoothed grid steepens small steps, which would turn them to rock).
 fn gridVertex(vi: u32, t: texture_2d<f32>, u0: f32, v0: f32, dx: f32, nx: u32, ny: u32, flow: bool, ns: i32) -> PatchVert {
@@ -569,7 +569,7 @@ fn peakAt(c: i32, r: i32) -> vec4f {
   return FPK[r * i32(sc.wNx) + c];
 }
 
-// speed: light blue, then indigo, then magenta (the scientific views; no danger-scale colors)
+// speed: light blue to indigo to magenta, to avoid the colors of the avalanche danger scale
 fn ramp(t: f32) -> vec3f {
   let x = clamp(t, 0.0, 1.0);
   let c0 = vec3f(0.30, 0.62, 0.98);
@@ -586,12 +586,12 @@ fn depthRamp(t: f32) -> vec3f {
   return mix(vec3f(0.42, 0.66, 0.98), vec3f(0.06, 0.10, 0.42), sqrt(x));
 }
 
-// everything about one point of ground; ``nMacro`` is the surface's own normal, ``px`` meters per pixel
-fn ground(world: vec3f, nMacro: vec3f, px: f32, ph: f32, aoIn: f32, flowHv: f32, cell: f32) -> vec3f {
+// the color of one point of ground; ``nMacro`` is the surface's own normal, ``px`` and ``ph`` the meters across
+// and up per pixel
+fn ground(world: vec3f, nMacro: vec3f, px: f32, ph: f32, ao: f32, flowHv: f32, cell: f32) -> vec3f {
   let realistic = cam.params.x > 0.5;
   let p = world.xz;
   let h = world.y;
-  let ao = aoIn;
   let slope = degrees(acos(clamp(nMacro.y, -1.0, 1.0)));
   // what covers the ground: snow where it holds, rock where it's too steep, forest where the map has trees
   let big = noised(p / 90.0).x;
@@ -613,21 +613,19 @@ fn ground(world: vec3f, nMacro: vec3f, px: f32, ph: f32, aoIn: f32, flowHv: f32,
   let forest = smoothstep(0.15, 0.7, cover) * smoothstep(2.0, 9.0, treeH);
 
   // relief finer than the terrain: undulating snow, broken rock, tree crowns. With flag 512 (the noise
-  // speed-up) each layer's noise is worked out only where the layer has any weight at all (deep snow
-  // has no rock showing, bare rock no snow, open ground no forest), and the scientific look, which uses
-  // none of it, skips it. Only rounding is left to tell: a few pixels in a view differ by one level.
+  // speed-up) each layer's noise is computed only where the layer has any weight, and not at all in the
+  // speed and thickness views, which don't use it
   let fullNoise = (sc.flags & 512u) == 0u;
-  let SKIP_W = 0.0;
   let wSnow = snow * (1.0 - forest);
   let wRock = (1.0 - snow) * (1.0 - forest);
   var rSnow = vec3f(0.0);
-  if (fullNoise || (realistic && wSnow > SKIP_W)) { rSnow = relief(p, px, 30.0, 1.1, 5); }
+  if (fullNoise || (realistic && wSnow > 0.0)) { rSnow = relief(p, px, 30.0, 1.1, 5); }
   let steep = smoothstep(0.55, 0.25, nMacro.y); // 0 on gentle ground, 1 on cliffs
   var rRock0 = vec3f(0.0);
-  if (fullNoise || (realistic && wRock > SKIP_W)) { rRock0 = relief(p + vec2f(311.0, 97.0), px, 18.0, 2.6, 6); }
+  if (fullNoise || (realistic && wRock > 0.0)) { rRock0 = relief(p + vec2f(311.0, 97.0), px, 18.0, 2.6, 6); }
   let rRock = vec3f(rRock0.x, rRock0.yz * (1.0 - steep));
   var rTree = vec3f(0.0);
-  if (fullNoise || (realistic && forest > SKIP_W)) { rTree = relief(p + vec2f(57.0, 913.0), px, 9.0, 3.0, 3); }
+  if (fullNoise || (realistic && forest > 0.0)) { rTree = relief(p + vec2f(57.0, 913.0), px, 9.0, 3.0, 3); }
   var g = rSnow.yz * snow + rRock.yz * (1.0 - snow) * 0.9;
   g = mix(g, rTree.yz, forest);
   var n = nMacro;
@@ -642,10 +640,10 @@ fn ground(world: vec3f, nMacro: vec3f, px: f32, ph: f32, aoIn: f32, flowHv: f32,
   var tx = 0.0;
   var ty = 0.0;
   var tz = 0.0;
-  if (fullNoise || (realistic && wRock > SKIP_W)) {
-    if (fullNoise || wts.x > SKIP_W * wsum) { tx = relief(vec2f(world.z, world.y) * vec2f(1.0, 1.6) + vec2f(29.0, 401.0), px, 40.0, 1.0, 4).x; }
-    if (fullNoise || wts.y > SKIP_W * wsum) { ty = relief(p + vec2f(29.0, 401.0), px, 40.0, 1.0, 4).x; }
-    if (fullNoise || wts.z > SKIP_W * wsum) { tz = relief(vec2f(world.x, world.y) * vec2f(1.0, 1.6) + vec2f(71.0, 19.0), px, 40.0, 1.0, 4).x; }
+  if (fullNoise || (realistic && wRock > 0.0)) {
+    if (fullNoise || wts.x > 0.0) { tx = relief(vec2f(world.z, world.y) * vec2f(1.0, 1.6) + vec2f(29.0, 401.0), px, 40.0, 1.0, 4).x; }
+    if (fullNoise || wts.y > 0.0) { ty = relief(p + vec2f(29.0, 401.0), px, 40.0, 1.0, 4).x; }
+    if (fullNoise || wts.z > 0.0) { tz = relief(vec2f(world.x, world.y) * vec2f(1.0, 1.6) + vec2f(71.0, 19.0), px, 40.0, 1.0, 4).x; }
   }
   let rockTone = 0.5 + 0.5 * (tx * wts.x + ty * wts.y + tz * wts.z) / wsum;
   let rockAlb = mix(vec3f(0.085, 0.080, 0.074), vec3f(0.20, 0.18, 0.16), clamp(rockTone, 0.0, 1.0));
@@ -658,7 +656,7 @@ fn ground(world: vec3f, nMacro: vec3f, px: f32, ph: f32, aoIn: f32, flowHv: f32,
   var sheen = snow * (1.0 - forest);
   var wrap = 0.08 * snow;
 
-  // the scientific look: a plain gray and white ground under the colors
+  // the speed and thickness views: a plain gray and white ground under the colors
   if (!realistic) {
     alb = mix(vec3f(0.30, 0.31, 0.30), vec3f(0.80, 0.82, 0.85), snow);
     sheen = 0.0;
@@ -740,9 +738,9 @@ fn ground(world: vec3f, nMacro: vec3f, px: f32, ph: f32, aoIn: f32, flowHv: f32,
     let hh = s.x;
     let vel = s.yz / max(hh, 0.05);
     let speed = length(vel);
-    if ((sc.flags & 32u) != 0u && pk.x >= 0.1) { trackA = smoothstep(0.1, 0.4, pk.x); }
+    if (pk.x >= 0.1) { trackA = smoothstep(0.1, 0.4, pk.x); }
     if (hh > 0.01) {
-      if (!realistic || sc.colorMode != 0u) {
+      if (!realistic) {
         flowSci = true;
         flowA = smoothstep(0.01, 0.4, hh) * 0.95;
         if ((sc.flags & 8u) != 0u || sc.colorMode == 2u) {
@@ -779,7 +777,7 @@ fn ground(world: vec3f, nMacro: vec3f, px: f32, ph: f32, aoIn: f32, flowHv: f32,
   }
 
   // the track: snow scoured and dirtied along the fall line
-  if (realistic && trackA > 0.0 && sc.colorMode == 0u) {
+  if (realistic && trackA > 0.0) {
     let fall = normalize(vec2f(nMacro.x, nMacro.z) + vec2f(1e-5, 0.0));
     let along = dot(p, fall);
     let across = dot(p, vec2f(-fall.y, fall.x));
@@ -807,7 +805,7 @@ fn ground(world: vec3f, nMacro: vec3f, px: f32, ph: f32, aoIn: f32, flowHv: f32,
   if (tintA > 0.0) { col = mix(col, tint * lightLevel * 0.9, tintA); }
   if (edgeA > 0.0) { col = mix(col, edge * lightLevel * 0.7, edgeA); }
 
-  // a height to read against (the Ingraham report's debris toe)
+  // a dashed contour at the height the Ingraham report gives for the debris toe
   let inWin = p.x > sc.wU0 && p.y > sc.wV0 && p.x < sc.wU0 + f32(sc.wNx) * sc.wDx && p.y < sc.wV0 + f32(sc.wNy) * sc.wDx;
   if ((sc.flags & 16u) != 0u && inWin) {
     let wz = max(ph, 0.05) * 1.5;
@@ -895,13 +893,13 @@ fn fsSky(in: SkyOut) -> @location(0) vec4f {
 
 // ------------------------------------------------------------------ the powder cloud
 //
-// Marched through at half size (a quarter on phones) into its own target, then laid over the scene.
+// Marched through at half size (a third on phones) into its own target, then laid over the scene.
 // Its height H, ice fraction C and velocity come from the cloud model (cloud.wgsl), cell by cell; the
 // shape within a cell is drawn: the ice fraction falls off with height, and the top boils with noise
 // carried along at the cloud's own speed. Snow grains of 0.1 mm radius make it nearly opaque.
 
 struct CloudU {
-  u0: f32, v0: f32, dx: f32, t: f32,      // the grid's northwest corner and cell (m); how far the billows
+  u0: f32, v0: f32, dx: f32, rise: f32,   // the grid's northwest corner and cell (m); how far the billows
                                           // have risen (m, modulo their repeat)
   nx: u32, ny: u32, steps: u32, scale: u32, // its cells; march steps; full-size pixels to a target pixel
   lo: vec4f,  // the box around the part of the cloud that shows (world m); w: how far the billows have
@@ -941,11 +939,11 @@ fn cloudUV(p: vec3f) -> vec2f {
   return vec2f((p.x - CU.u0) / (f32(CU.nx) * CU.dx), (p.z - CU.v0) / (f32(CU.ny) * CU.dx));
 }
 
-// the ice fraction at p
-fn cloudDensity(p: vec3f, fine: bool) -> f32 {
+// the ice fraction at p, for the light's own march: without the wisps
+fn cloudDensity(p: vec3f) -> f32 {
   let uv = cloudUV(p);
   if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return 0.0; }
-  return cloudDensityAt(p, textureSampleLevel(cloudField, samp, uv, 0.0), cloudBedAt(p.x, p.z), fine);
+  return cloudDensityAt(p, textureSampleLevel(cloudField, samp, uv, 0.0), cloudBedAt(p.x, p.z), false);
 }
 
 // the ice fraction at p, given the cell's fields f (H, C, u, v) and the ground b under it; ``fine``
@@ -956,20 +954,16 @@ fn cloudDensityAt(p: vec3f, f: vec4f, b: f32, fine: bool) -> f32 {
   if (H < 0.5 || C < 1e-7) { return 0.0; }
   let eta = (p.y - b) / H;
   if (eta < -0.15 || eta > 2.4) { return 0.0; }
-  // billows of one size, carried along at the flow's mean velocity, rolling up over the top while the
-  // cloud's churning holds its snow up and sinking as it lets go (the host keeps where they've got to).
-  // One size and one velocity for the whole cloud: a scale or speed that changed from place to place
-  // would shear the noise into streaks.
-  let q = (p - vec3f(CU.u0 + CU.lo.w, CU.t, CU.v0 + CU.hi.w)) / BILLOW;
+  // billows of one size and one velocity for the whole cloud: varying either from place to place would
+  // shear the noise into streaks (render.ts keeps their offsets)
+  let q = (p - vec3f(CU.u0 + CU.lo.w, CU.rise, CU.v0 + CU.hi.w)) / BILLOW;
   let big = textureSampleLevel(cloudNoise, wrapSamp, q * 0.25, 0.0);
-  // the top boils: lumps up to 1.8 times the cloud's height where it runs fast, and dips down to half
-  // of it, never lower: a dip to the ground would open a hole in a cloud that is thick enough to hide
-  // it, which over dark rock would show as a dark spot. Where it has slowed and its grains are
-  // raining out, it lies nearly flat.
+  // the top boils between half and 1.8 times the cloud's height where it runs fast, and is nearly flat
+  // where it has slowed; it never dips to the ground, which would show through as a dark spot
   let boil = smoothstep(0.2, 0.8, big.r);
   let amp = mix(0.15, 1.0, smoothstep(3.0, 15.0, length(f.zw)));
   let top = 1.0 + amp * (1.3 * boil - 0.5);
-  let e = max(eta, 0.0) / max(top, 0.12);
+  let e = max(eta, 0.0) / top;
   // a body of even density with a definite, lumpy top, and a thin fringe above it
   var d = C * (1.0 - smoothstep(0.8, 1.1, e)) + 0.15 * C * exp(-4.0 * max(e - 1.0, 0.0));
   if (fine) {
@@ -1022,15 +1016,14 @@ fn cloudSunDepth(p: vec3f, L: vec3f) -> f32 {
   var prev = 0.0;
   for (var k = 0; k < 4; k++) {
     let s = 3.0 * pow(2.3, f32(k));
-    tau += K_EXT * cloudDensity(p + L * s, false) * (s - prev);
+    tau += K_EXT * cloudDensity(p + L * s) * (s - prev);
     prev = s;
   }
   return tau;
 }
 
-// the ridges' shadow on a point of the cloud: one filtered tap in the finest view that holds it
+// the ridges' shadow on a point of the cloud: one filtered tap in the finest cascade that holds it
 fn cloudGroundShadow(p: vec3f) -> f32 {
-  if (cam.camFwd.w < 0.5) { return 1.0; }
   let count = i32(cam.params.z);
   for (var k = 0; k < count; k++) {
     let q = cam.lights[k] * vec4f(p, 1.0);
@@ -1128,15 +1121,14 @@ fn fsCloud(in: SkyOut) -> @location(0) vec4f {
       let tau = cloudSunDepth(q, L);
       let sh = cloudGroundShadow(q);
       // A ridge's shadow takes away the sun's direct light and what it scatters once. Light scattered many
-      // times has wandered in from the cloud around about: where the cloud's top above is in the sun, a part
-      // in shadow still gets much of it, so a shadow inside a cloud stays light, as in real ones. Under a
-      // top that is in shadow too, as on a face turned from the sun, it gets none.
+      // times still arrives from the sunlit cloud nearby, so part of it stays where the cloud's top above is
+      // in the sun. Under a top that is in shadow too, none does.
       let shTop = select(cloudGroundShadow(vec3f(q.x, b + f.x, q.z)), sh, q.y >= b + f.x);
       let shMs = max(sh, 0.6 * shTop);
       let sun = cam.sunColor.rgb * (sh * single * exp(-tau) + shMs * (0.17 * exp(-0.25 * tau) + 0.05 * exp(-0.06 * tau)));
       // The sky from above, more of it near the top; the snow from below, more near the bottom, lit by
       // the sun only where this sample is (on a face turned from the sun or under a ridge's shadow it
-      // has the sky alone); and the sunlit slopes around about, as the snow's own shading has them.
+      // has the sky alone); and the sunlit slopes nearby, as the snow's own shading has them.
       let up = clamp((q.y - b) / max(f.x, 1.0), 0.0, 1.0);
       let below = (sunGround * sh + cam.skyUp.rgb) * 0.8 / PI;
       let amb = cam.skyUp.rgb / PI * (0.4 + 0.35 * up) + below * (0.25 - 0.12 * up) + sunGround / PI * 0.1;

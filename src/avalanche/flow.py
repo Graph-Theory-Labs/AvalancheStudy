@@ -25,7 +25,7 @@ Numerics: MUSCL (minmod) reconstruction of h, u, v; Rusanov fluxes; Heun's two-s
 friction by operator splitting. Faces between two cells at rest get no numerical diffusion, so
 deposits don't creep. Thickness below ``H_DRY`` carries no momentum.
 
-The solver has no snow layers, entrainment or powder cloud. tests/test_flow.py checks it against exact answers.
+The solver has no snow layers, entrainment or powder cloud. tests/test_flow.py checks it against known solutions.
 """
 
 from __future__ import annotations
@@ -73,13 +73,6 @@ class Terrain:
             byy = np.zeros_like(b)
         f = lambda a: np.ascontiguousarray(a, dtype=np.float32)  # noqa: E731
         return cls(f(b), float(dx), f(bx), f(by), f(bxx), f(bxy), f(byy))
-
-    def window(self, i0: int, i1: int, j0: int, j1: int) -> Terrain:
-        s = (slice(i0, i1), slice(j0, j1))
-        c = np.ascontiguousarray
-        return Terrain(
-            c(self.b[s]), self.dx, c(self.bx[s]), c(self.by[s]), c(self.bxx[s]), c(self.bxy[s]), c(self.byy[s])
-        )
 
     @property
     def cos_slope(self) -> np.ndarray:
@@ -247,8 +240,9 @@ def _friction(u, v, hn, sx, sy, hxx, hxy, hyy, dt, mu, xi, coh):
     """Voellmy friction over dt, implicit in the speed. Returns (factor on u and v, along-bed speed after).
 
     ``coh`` is cohesion over density, N0 / rho (m2/s2). It adds RAMMS's yield term
-    (1 - mu) N0 (1 - exp(-N / N0)) to the dry friction (Bartelt and others 2015), which matters
-    only where the flow is thin: it lets a thinning sheet stop on ground steeper than atan(mu).
+    (1 - mu) N0 (1 - exp(-N / N0)), with N here the normal stress, to the dry friction (Bartelt and
+    others 2015). It matters only where the flow is thin: it lets a thinning sheet stop on ground
+    steeper than atan(mu).
     """
     s = math.sqrt(u * u + v * v)
     if s <= 0.0:
@@ -406,7 +400,6 @@ class Result:
     stopped: bool
     max_speed: float
     frames: list  # (t, i0, i1, j0, j1, h, qx, qy) in terrain indices
-    history: list  # (t, momentum m4/s, volume m3, max speed m/s)
 
     def full(self, name: str, shape: tuple[int, int], fill: float = 0.0) -> np.ndarray:
         out = np.full(shape, fill, np.float32)
@@ -445,9 +438,6 @@ class _Window:
         self.fyh, self.fyu, self.fyv = z(ny + 1, nx), z(ny + 1, nx), z(ny + 1, nx)
         self.rowmax = np.zeros(ny + 2, np.float64)
 
-    def at_domain_edge(self) -> tuple[bool, bool, bool, bool]:
-        return self.i0 == 0, self.i1 == self.NY, self.j0 == 0, self.j1 == self.NX
-
     def grow(self, need: tuple[bool, bool, bool, bool], step: int) -> bool:
         """Extend the sides flagged in ``need`` (top, bottom, left, right). False if none could grow."""
         gy = max(step, self.ny // 2)
@@ -476,7 +466,7 @@ def simulate(
     xi: float = 2000.0,
     t_max: float = 600.0,
     stop_frac: float = 0.05,
-    order: int = 2,
+    order: int = 2,  # always 2 in this repository; 1 drops the reconstruction
     frame_dt: float | None = None,
     u0: tuple[np.ndarray, np.ndarray] | None = None,
     min_time: float = 5.0,
@@ -531,12 +521,10 @@ def simulate(
     steps = 0
     peak_mom = 0.0
     frames = []
-    hist = []
     next_frame = 0.0
     left = False
     stopped = False
     max_speed = 0.0
-    lost = 0.0
 
     def snap():
         i0 = max(PAD, a0 - PAD)
@@ -659,7 +647,7 @@ def simulate(
             w.fyv,
             w.rowmax,
         )
-        mom, vol, umax = _advance(
+        mom, _, umax = _advance(
             w.h,
             w.qx,
             w.qy,
@@ -692,8 +680,6 @@ def simulate(
         steps += 1
         _peaks(w.h, w.qx, w.qy, w.bx, w.by, w.pk_h, w.pk_u, w.t_arr, t, i0, i1, j0, j1)
         max_speed = max(max_speed, umax)
-        if steps % 10 == 0 or mom == 0.0:
-            hist.append((t, mom * dx * dx, vol * dx * dx, umax))
         w0, w1, v0, v1 = _wet_box(w.h, i0, i1, j0, j1, H_BOX)
         if w1 >= w0:
             a0, a1, b0, b1 = w0, w1, v0, v1
@@ -708,7 +694,6 @@ def simulate(
                 gone = float(w.h[sl].sum(dtype=np.float64))
                 if gone > 0:
                     left = True
-                    lost += gone
                     w.h[sl] = 0
                     w.qx[sl] = 0
                     w.qy[sl] = 0
@@ -735,5 +720,4 @@ def simulate(
         stopped,
         max_speed,
         frames,
-        hist,
     )

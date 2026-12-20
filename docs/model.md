@@ -2,17 +2,17 @@
 
 ## Release areas
 
-`src/avalanche/release_areas.py` finds every slope that is steep and smooth enough to hold a slab and let it go, on the
-10 m surface. The rules are simplified from Bühler and others (2018):
+`src/avalanche/release_areas.py` finds every slope that is steep and smooth enough to release a slab, on the 10 m surface.
+The rules are simplified from Bühler and others (2018):
 
 - Slope between 30 and 60 degrees.
 - Vector ruggedness under 0.06 over a 50 m window, which drops cliffs, icefalls and broken rock.
 - Tree cover under 30%.
 - Patches under 1,000 m² dropped.
 
-What is left is cut into units of about 15,000 m² by SLIC clustering on position, aspect and slope, so that each unit is
-compact and faces one way. There are 10,668, covering 106 km² on the map. Each one is a place where a slab could start, not
-a prediction that it will.
+What is left is cut into units by SLIC, a superpixel clustering method, on position, aspect and slope, with a target of
+15,000 m², so that each unit is compact and faces one way. There are 10,668, covering 106 km² on the map, or 9,900 m² each on
+average.
 
 ## Flow solver
 
@@ -27,10 +27,12 @@ dq/dt + div(q q / h) + div(½ G h²) = −g_eff c² h ∇b − friction
 
 - `G = g c² (I − c² ∇b ∇bᵀ)` is the pressure term. Pressure is hydrostatic normal to the ground, so on a slope it pushes
   less along the fall line than along the contour.
-- `g_eff = g + uᵀ H u` adds the load where the ground curves under the flow. `H` is the second derivative of the surface,
-  smoothed over 20 m. `g_eff` is limited to between 0 and 3 `g`.
-- Friction is Voellmy's, with the cohesion term RAMMS uses: `μ N + g |U|² / (ξ h_n) + (1 − μ) (N₀/ρh_n) (1 − exp(−N/N₀))`,
-  where `N` is the normal load, `U` the speed along the ground and `h_n` the thickness normal to it.
+- `g_eff = g + uᵀ H u` adds the load where the ground curves under the flow. `H` is the second derivative of the surface
+  after Gaussian smoothing with a standard deviation of 20 m. `g_eff` is limited to between 0 and 3 `g`.
+- Friction is Voellmy's, with the cohesion term RAMMS uses. Per unit mass it is
+  `μ N + g |U|² / (ξ h_n) + (1 − μ) (N₀ / ρ h_n) (1 − exp(−ρ h_n N / N₀))`, where `N = g_eff c` is the normal load per unit
+  mass, `U` the velocity along the ground, `h_n = c h` the thickness normal to it, `N₀` the cohesion and `ρ` = 300 kg/m³ the
+  density of the flow.
 
 The scheme is a finite-volume one:
 
@@ -70,27 +72,30 @@ details keep the two together:
 - The browser works in a window around the run. The terrain terms are computed over a margin as well, so every value inside
   the window equals the one computed over the whole mountain.
 
-Each time step is five compute dispatches. The clock lives on the GPU, and the page reads it back a frame or two later.
+Each time step is five compute dispatches. The simulation clock is kept on the GPU, and the page reads it back a frame
+or two later.
 
 ## The powder cloud
 
-The cloud is for the picture. It is a second depth-averaged layer, of the kind used for turbidity currents and powder-snow
-avalanches (Parker and others 1986; Fukushima and Parker 1990), on a 20 m grid. The coupling is one way: the flow solver
-never feels it, and its results are the same with the cloud on or off.
+The cloud is for display only. It is a second depth-averaged layer, of the kind used for turbidity currents and powder-snow
+avalanches (Parker and others 1986; Fukushima and Parker 1990), on a 20 m grid. The coupling is one way: the flow solver's
+results are the same with the cloud on or off.
 
 - The weight of its snow drives the cloud downhill. The ground drags on it, with a coefficient of 0.004.
 - It takes in air at its top at the rate Parker and others (1987) measured.
 - Where the flow under it runs faster than 10 m/s, it throws new snow into the cloud, up to about 15 cm of the snow cover.
-- Its snow settles at 0.3 m/s while it runs fast. Vicari and Issler (2024) fitted 0.15 m/s to one avalanche. Below 8 m/s its
-  turbulence lets go, and under 3 m/s the grains fall as in still air, at 0.6 m/s.
+- Above 8 m/s its snow settles at 0.3 m/s, with the concentration at the ground taken as 1.5 times the mean. Vicari and Issler
+  (2024) used 0.15 m/s for the avalanche at Lom. Between 8 and 3 m/s the turbulence that holds the grains up fades, and below
+  3 m/s they fall as in still air, at 0.6 m/s.
 
-The rate at which snow is thrown up, the depth of new snow and the two speeds above are chosen, not measured. They put the
-cloud's density at 1 to 2 kg/m³, at the low end of the range reported for real ones, 1 to 10 kg/m³ (Issler 1998).
+The rate at which snow is thrown up, the depth of new snow and the two speeds above are chosen, not measured. They give 1.5 to
+1.7 kg of snow per cubic meter on average in the first seconds, and less than 1 after about 20 s. Issler (1998) gives 1 to
+10 kg/m³ for the suspension layer of real avalanches.
 
 ## The sound
 
-The sound is made up. Filtered noise follows the power that the speed-squared part of the friction takes out of the flow. It
-reaches the camera late, at 330 m/s, and gets quieter and duller with distance.
+The sound is synthesized, not recorded or simulated. Filtered noise follows the power that the speed-squared part of the
+friction takes out of the flow. It reaches the camera late, at 330 m/s, and gets quieter and duller with distance.
 
 ## References
 

@@ -1,13 +1,9 @@
 // An orbit camera: it looks at a target from a compass bearing, a tilt above the horizon and a
 // distance. World axes: x east, y up, z south (meters).
 //
-// It never goes into the ground. Under the ground the renderer's hidden layers show: each coarser
-// copy of the terrain is dropped 300 m under the finer one that covers it, so from below it looks
-// like a second mountain under the first. So wherever the eye goes, it keeps CLEARANCE meters over
-// the highest ground within RIM meters of it: tilting down into a slope stops where the eye meets
-// it (and the tilt asked for comes back once the slope is behind), zooming in stops short of the
-// ground, and anything else that would take it lower (a pan, a flight, the chase) lifts it, target
-// and all.
+// The eye stays at least CLEARANCE meters above the highest ground within RIM meters of it, because
+// the pushed-down copies of the terrain (PUSH in render.wgsl) show from below. Tilting and zooming
+// stop at the ground. Any other move that would go lower raises the whole camera.
 
 type V3 = [number, number, number];
 
@@ -17,11 +13,24 @@ const MIN_TILT = 6;
 const MAX_TILT = 88;
 
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const norm = (a: V3): V3 => {
+export const cross = (a: number[], b: number[]): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+export const normalize = (a: number[]): V3 => {
   const l = Math.hypot(a[0], a[1], a[2]) || 1;
   return [a[0] / l, a[1] / l, a[2] / l];
 };
+
+/** The product of two column-major 4 x 4 matrices. */
+export function mul(p: number[], v: number[]): Float32Array {
+  const out = new Float32Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      let s = 0;
+      for (let k = 0; k < 4; k++) s += p[k * 4 + r] * v[c * 4 + k];
+      out[c * 4 + r] = s;
+    }
+  }
+  return out;
+}
 
 interface Pose {
   target: V3;
@@ -40,7 +49,7 @@ export class OrbitCamera {
    * camera goes anywhere. */
   ground: ((x: number, z: number) => number) | null = null;
   private anim: { from: Pose; to: Pose; t0: number; ms: number } | null = null;
-  /** The tilt the reader last asked for, and the one put in its place while the ground was in the way. */
+  /** The tilt last asked for, and the one used instead while the ground was in the way. */
   private want: { tilt: number; set: number } | null = null;
 
   eye(): V3 {
@@ -52,8 +61,8 @@ export class OrbitCamera {
 
   private basis(): { e: V3; f: V3; r: V3; u: V3 } {
     const e = this.eye();
-    const f = norm(sub(this.pose.target, e));
-    const r = norm(cross(f, [0, 1, 0]));
+    const f = normalize(sub(this.pose.target, e));
+    const r = normalize(cross(f, [0, 1, 0]));
     const u = cross(r, f);
     return { e, f, r, u };
   }
@@ -69,15 +78,7 @@ export class OrbitCamera {
     ];
     const g = 1 / Math.tan(this.fovy / 2);
     const proj = [g / aspect, 0, 0, 0, 0, g, 0, 0, 0, 0, 0, -1, 0, 0, this.near, 0];
-    const out = new Float32Array(16);
-    for (let c = 0; c < 4; c++) {
-      for (let rr = 0; rr < 4; rr++) {
-        let s = 0;
-        for (let k = 0; k < 4; k++) s += proj[k * 4 + rr] * view[c * 4 + k];
-        out[c * 4 + rr] = s;
-      }
-    }
-    return out;
+    return mul(proj, view);
   }
 
   /** Everything the renderer needs about the view. */
@@ -93,7 +94,7 @@ export class OrbitCamera {
     const g = Math.tan(this.fovy / 2);
     const nx = ((2 * x) / w - 1) * g * (w / h);
     const ny = (1 - (2 * y) / h) * g;
-    return { o: e, d: norm([f[0] + r[0] * nx + u[0] * ny, f[1] + r[1] * nx + u[1] * ny, f[2] + r[2] * nx + u[2] * ny]) };
+    return { o: e, d: normalize([f[0] + r[0] * nx + u[0] * ny, f[1] + r[1] * nx + u[1] * ny, f[2] + r[2] * nx + u[2] * ny]) };
   }
 
   /** Where a world point lands on the canvas (CSS pixels), or null behind the camera. */
@@ -112,9 +113,9 @@ export class OrbitCamera {
     this.anim = { from: { ...this.pose, target: [...this.pose.target] as V3 }, to: { ...this.pose, ...to }, t0: performance.now(), ms };
   }
 
-  /** Advance the flight; true while it moves. */
-  update(now: number): boolean {
-    if (!this.anim) return false;
+  /** Advance the flight, if one is under way. */
+  update(now: number) {
+    if (!this.anim) return;
     const { from, to, t0, ms } = this.anim;
     const x = Math.min(1, (now - t0) / ms);
     const k = x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
@@ -128,7 +129,6 @@ export class OrbitCamera {
       dist: Math.exp(lerp(Math.log(from.dist), Math.log(to.dist))),
     };
     if (x >= 1) this.anim = null;
-    return true;
   }
 
   stop() {
@@ -144,8 +144,8 @@ export class OrbitCamera {
     this.stop();
     const p = this.pose;
     p.bearing = (p.bearing - dxPx * 0.25 + 360) % 360;
-    // the tilt asked for: the last one asked, while the ground still holds the camera above it
-    // (unless something else has moved the camera since); tilting up starts from where it is
+    // start from the tilt last asked for if the ground still holds the camera above it, otherwise
+    // from the current one; tilting up always starts from the current one
     let want = this.want && this.want.set === p.tilt ? this.want.tilt : p.tilt;
     if (dyPx > 0) want = Math.max(want, p.tilt);
     want = Math.max(MIN_TILT, Math.min(MAX_TILT, want + dyPx * 0.2));
@@ -157,7 +157,7 @@ export class OrbitCamera {
 
   zoom(factor: number) {
     this.stop();
-    this.want = null; // a tilt held up by the ground is the reader's own from here on
+    this.want = null; // the current tilt becomes the one asked for
     this.pivotOnGround();
     const p = this.pose;
     const was = p.dist;
@@ -189,7 +189,8 @@ export class OrbitCamera {
     this.want = null;
     const s = (2 * this.pose.dist * Math.tan(this.fovy / 2)) / viewH;
     const b = (this.pose.bearing * Math.PI) / 180;
-    // screen right is east-ish turned by the bearing; screen up moves the target away from the camera
+    // ground directions: the screen's right, and away from the camera; the target moves against a
+    // sideways drag, and away on a drag down
     const right: V3 = [-Math.cos(b), 0, -Math.sin(b)];
     const away: V3 = [-Math.sin(b), 0, Math.cos(b)];
     const t = this.pose.target;
@@ -240,14 +241,13 @@ export class OrbitCamera {
     p.tilt = hi;
   }
 
-  /** Move the target along the line of sight onto the ground there, keeping the eye where it is,
-   * so the view doesn't change but zooming closes on the ground in the middle of the view: not on
-   * a point inside the mountain (the opening view looks at one) or in the air. */
+  /** Move the target along the line of sight to the ground, keeping the eye in place, so zooming
+   * closes on the ground in the middle of the view. */
   private pivotOnGround() {
     const g = this.ground;
     if (!g) return;
     const e = this.eye();
-    const d = norm(sub(this.pose.target, e));
+    const d = normalize(sub(this.pose.target, e));
     const at = (t: number) => e[1] + d[1] * t - g(e[0] + d[0] * t, e[2] + d[2] * t); // over the ground
     let prev = 0;
     let t = 0;
@@ -277,7 +277,7 @@ export interface InputHandlers {
   moved(): void;
 }
 
-/** Mouse, touch and pen: drag turns, right drag or two fingers pan, the wheel or a pinch zooms. */
+/** Mouse, touch and pen: drag turns, right drag, shift-drag or two fingers pan, the wheel or a pinch zooms. */
 export function attachInput(canvas: HTMLCanvasElement, cam: OrbitCamera, h: InputHandlers) {
   const pts = new Map<number, { x: number; y: number }>();
   let downAt = { x: 0, y: 0, t: 0 };

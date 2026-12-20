@@ -1,8 +1,7 @@
 """One simulated avalanche from every release area.
 
-Each area lets go as a slab of one thickness, measured normal to the slope, and the solver runs it to rest on the 10 m
-surface. Every run is alone on the mountain, so paths never merge. This answers "if this slope let go, where would it
-run?" and nothing about when a slope is likely to.
+Each area releases a slab of one thickness, measured normal to the slope, and the solver runs it on the 10 m surface
+until it stops or reaches 600 s. Every run is alone on the mountain, so paths never merge.
 """
 
 from __future__ import annotations
@@ -45,12 +44,12 @@ def friction(volume_m3: float, table=FREQUENT) -> tuple[float, float, float]:
 class Atlas:
     """Everything a run needs: the surface, the release areas and the settings shared by every run."""
 
-    def __init__(self, areas: Path | None = None, depth: float = 1.0, t_max: float = 600.0, fixed=None):
+    def __init__(self, areas: Path | None = None, depth: float = 1.0, t_max: float = 600.0):
         self.g = page_data.surface()
         self.lab, self.tab = release_areas.load(areas)
         self.ter = flow.Terrain.from_dem(self.g.z, self.g.dx, curvature_sigma_m=20.0)
         self.cos = self.ter.cos_slope.astype(np.float32)
-        self.depth, self.t_max, self.fixed = depth, t_max, fixed
+        self.depth, self.t_max = depth, t_max
 
     def release_patch(self, k: int):
         """Vertical thickness (m) of the slab over release area row ``k``, and the patch's top-left cell."""
@@ -64,7 +63,7 @@ class Atlas:
         g = self.g
         h0, origin = self.release_patch(k)
         vol = float(h0.sum()) * g.dx**2
-        mu, xi, coh = self.fixed or friction(vol)
+        mu, xi, coh = friction(vol)
         r = flow.simulate(self.ter, h0, mu=mu, xi=xi, cohesion_pa=coh, t_max=self.t_max, stop_frac=0.05, origin=origin)
         foot = r.peak_h >= FOOT_MIN
         rr, cc = np.nonzero(foot)

@@ -26,7 +26,7 @@ STORED = (
 
 
 def manifest() -> dict:
-    return json.loads((PAGE / "manifest.json").read_text())
+    return json.loads((PAGE / "manifest.json").read_text(encoding="utf-8"))
 
 
 def shuffled(a: np.ndarray) -> bytes:
@@ -80,7 +80,7 @@ def release_areas() -> tuple[np.ndarray, dict[str, np.ndarray]]:
     """The label grid, and the parts of the release-area table the atlas needs."""
     s = slopes()
     box = np.stack([s["box_r0"], s["box_r1"], s["box_c0"], s["box_c1"]], axis=1).astype(np.int64)
-    return labels(), {"id": np.arange(1, len(box) + 1), "box": box, "z": s["z"], "zmax": s["zmax"]}
+    return labels(), {"id": np.arange(1, len(box) + 1), "box": box, "zmax": s["zmax"]}
 
 
 def case(name: str) -> tuple[Grid, np.ndarray, dict]:
@@ -92,7 +92,8 @@ def case(name: str) -> tuple[Grid, np.ndarray, dict]:
 
 
 def write_release_areas(lab: np.ndarray, tab: dict, atlas: dict, out: Path = PAGE) -> None:
-    """Write ``labels.bin.gz`` and ``slopes.bin.gz`` from a release-area run and an atlas run of all of its areas."""
+    """Write ``labels.bin.gz`` and ``slopes.bin.gz`` from a release-area run and an atlas run of all of its areas, and
+    ``manifest.json`` with the number of areas."""
     m = manifest()
     g = m["grid"]
     n = len(tab["id"])
@@ -115,3 +116,5 @@ def write_release_areas(lab: np.ndarray, tab: dict, atlas: dict, out: Path = PAG
     table = np.stack([np.asarray(fields[f], np.float64).astype(np.float32) for f in m["slopes"]["fields"]])
     write_gz(out / m["labels"]["file"], shuffled(lab.astype(np.uint16)))
     write_gz(out / m["slopes"]["file"], shuffled(table))
+    m["slopes"]["count"] = n
+    (out / "manifest.json").write_text(json.dumps(m, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")

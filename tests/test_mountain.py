@@ -60,3 +60,26 @@ def test_stored_settings_match_the_code():
     assert m["cohesion_pa"] == atlas.COHESION_PA
     assert m["foot_min_m"] == atlas.FOOT_MIN
     assert [tuple(r) for r in m["frequent"]][:3] == list(atlas.FREQUENT[:3])
+    assert [r[1:] for r in m["frequent"]] == [list(r[1:]) for r in atlas.FREQUENT]
+
+
+def test_export_of_another_number_of_areas(tmp_path, monkeypatch):
+    """The files can be read back, and only the number of areas changes in the manifest."""
+    n = 3
+    m = page_data.manifest()
+    lab = np.zeros((m["labels"]["ny"], m["labels"]["nx"]), np.int32)
+    lab[0, :n] = range(1, n + 1)
+    tab = {c: np.arange(n) for c in ("x", "y", "z", "zmin", "zmax", "slope", "aspect", "area_m2", "cells")}
+    tab |= {"id": np.arange(1, n + 1), "box": np.zeros((n, 4), np.int64)}
+    stats = np.zeros((n, len(atlas.COLS)))
+    stats[:, atlas.COLS.index("k")] = [2, 0, 1]
+    stats[:, atlas.COLS.index("drop_m")] = [30, 10, 20]
+    runs = {"cols": np.array(atlas.COLS), "stats": stats, "ptr": np.arange(n + 1), "idx": np.arange(n)}
+    page_data.write_release_areas(lab, tab, runs, tmp_path)
+
+    old = (page_data.PAGE / "manifest.json").read_text(encoding="utf-8")
+    new = (tmp_path / "manifest.json").read_text(encoding="utf-8")
+    assert new == old.replace(f'"count": {m["slopes"]["count"]}', f'"count": {n}')
+    monkeypatch.setattr(page_data, "PAGE", tmp_path)
+    assert page_data.slopes()["atlas_drop_m"].tolist() == [10, 20, 30]
+    assert np.array_equal(page_data.labels(), lab)

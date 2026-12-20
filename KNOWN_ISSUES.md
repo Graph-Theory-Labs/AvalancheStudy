@@ -4,7 +4,7 @@ Known defects, limitations and unverified parts of version 0.1.0. The numbers co
 
 ## The model
 
-### One documented avalanche isn't a calibration
+### The model isn't calibrated
 
 The only real avalanche in the tests is Ingraham Direct, 5 June 2010. Its position and length are assumed, and the published
 friction lets it fall 9% too far. Treat distances as plausible, not accurate.
@@ -12,7 +12,7 @@ friction lets it fall 9% too far. Treat distances as plausible, not accurate.
 ### Some thin flows never stop
 
 On long slopes steeper than the friction angle, the Voellmy law lets a thin sheet slide on at a few meters per second. 441
-of the 10,668 runs were still moving at 600 s. Their reach and duration are limited by the clock, not by the model.
+of the 10,668 runs were still moving at 600 s. Their reach and duration are cut off by the time limit.
 
 ### The whole release area lets go at once
 
@@ -40,7 +40,7 @@ surface keeps. Only the 2010 case uses a winter-like surface, and that one is an
 - The cloud gets 1.5 to 1.8 km past the avalanche's snow on the three slopes measured. Real clouds outrun the snow too, but
   the far end is thin haze that wind would carry off, and the model has no wind.
 - Small, slow slabs raise no cloud. The page says so when that happens.
-- The sound is made up, and ridges don't block it.
+- The sound is synthesized, and ridges don't block it.
 
 ## The page
 

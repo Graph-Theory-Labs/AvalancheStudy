@@ -3,8 +3,10 @@
 
 import solverWgsl from "./solver.wgsl";
 
-export const NWG = 256; // workgroups that loop over the update box (a fixed count: Chrome's indirect dispatches are slow)
+const NWG = 256; // workgroups that loop over the update box (a fixed count: Chrome's indirect dispatches are slow)
 const STATUS_BYTES = 112;
+const RHO = 300; // kg/m3, the default in src/avalanche/flow.py
+// as in solver.wgsl
 const BIG = 2147483647;
 const PAD = 3;
 const H_BOX = 5e-5;
@@ -21,7 +23,6 @@ export interface RunSpec {
   tMax: number;
   stopFrac: number;
   minTime: number;
-  rho?: number;
 }
 
 export interface Status {
@@ -39,6 +40,7 @@ export interface Status {
   box: [number, number, number, number];
 }
 
+/** Voellmy friction (mu, xi) for a release of this volume (m3), as ``friction`` in src/avalanche/atlas.py. */
 export function friction(volume: number, table: [number, number, number][]): [number, number] {
   for (const [limit, mu, xi] of table) if (volume < limit) return [mu, xi];
   const last = table[table.length - 1];
@@ -170,16 +172,15 @@ export class Solver {
     i32[27] = -1;
     f[11] = vol;
     d.queue.writeBuffer(this.status, 0, s);
-    const rho = spec.rho ?? 300;
     const pv = new DataView(this.paramData);
     pv.setInt32(0, nx, true);
     pv.setInt32(4, ny, true);
-    pv.setUint32(8, 2, true);
+    pv.setUint32(8, 2, true); // order: always 2; 1 drops the reconstruction
     pv.setUint32(12, NWG, true);
     pv.setFloat32(16, dx, true);
     pv.setFloat32(20, spec.mu, true);
     pv.setFloat32(24, spec.xi, true);
-    pv.setFloat32(28, spec.cohesionPa / rho, true);
+    pv.setFloat32(28, spec.cohesionPa / RHO, true);
     pv.setFloat32(32, spec.tMax, true);
     pv.setFloat32(36, spec.stopFrac, true);
     pv.setFloat32(40, spec.minTime, true);
@@ -247,7 +248,7 @@ export class Solver {
     };
   }
 
-  /** The final thickness, discharge and peaks, once the run is over. */
+  /** Read back the thickness, discharge and peaks. */
   async readFields(): Promise<{ U: Float32Array; PK: Float32Array }> {
     const n = this.spec!.nx * this.spec!.ny;
     const d = this.device;
@@ -266,7 +267,7 @@ export class Solver {
     return { U, PK };
   }
 
-  /** Wait for the queue and read the status now (for tests). */
+  /** Read the status after everything queued so far. */
   async statusNow(): Promise<Status> {
     const d = this.device;
     const rb = d.createBuffer({ size: STATUS_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });

@@ -1,6 +1,7 @@
 // Drawing the mountain, the release areas, the flow and the powder cloud under a modeled sun and sky.
 
 import renderWgsl from "./render.wgsl";
+import { cross, mul, normalize } from "./camera";
 import type { Cloud } from "./cloud";
 import { LUT_H, LUT_W, type SkyTable, toHalf } from "./sky";
 
@@ -18,7 +19,6 @@ export interface SceneState {
   selected: number;
   flow: boolean;
   over: boolean; // the run has ended: draw its deposit
-  path: boolean; // shade where the flow has been
   colorMode: 0 | 1 | 2; // 0 the realistic look, 1 speed, 2 thickness
   contourZ: number | null;
   simT: number; // seconds of avalanche, for the flow's churning texture
@@ -40,19 +40,19 @@ export interface View {
 
 export interface Tier {
   ovStep: number; // overview mesh: one vertex every this many 20 m texels
-  shadowSize: number; // 0 for no shadows
+  shadowSize: number; // texels across each shadow cascade
   msaa: 1 | 4;
   nearUp: 1 | 2; // draw the 10 m terrain around the camera this many times finer, through a smooth surface
   cloudScale: number; // the powder cloud is marched at 1 / this of the screen's size each way
   cloudSteps: number; // march steps through it
   /** The renderer's speed-ups (docs/performance.md; the page's ?off= switches them off): relief noise only
-   * where it shows, the sun's views drawn again only when they must be, the overview in blocks. */
-  speed: { noise: boolean; shadows: boolean; blocks: boolean };
+   * where it shows, the shadow cascades redrawn only when they must be, the overview in blocks. */
+  speedups: { noise: boolean; shadows: boolean; blocks: boolean };
 }
 
 const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
 
-/** The sun's views (shadow cascades): squares centered on the camera's target, each this many times
+/** The shadow cascades: square views from the sun, centered on the camera's target, each this many times
  * the camera's distance across (within limits, in meters). The nearest is the finest. Centered on the
  * target, they don't move as the camera turns around it, so they aren't drawn again while it does. */
 const CASCADES: { k: number; lo: number; hi: number }[] = [
@@ -60,25 +60,25 @@ const CASCADES: { k: number; lo: number; hi: number }[] = [
   { k: 5, lo: 2000, hi: 40000 },
   { k: 20, lo: 8000, hi: 64000 },
 ];
-/** How far back toward the sun its eye sits from each view's center (m); depth runs 0 to 1 over twice this. */
+/** How far toward the sun each cascade's eye sits from its center (m); depth runs 0 to 1 over twice this. */
 const LIGHT_D = 50000;
 const BILLOW = 28; // m: the powder cloud's billows, as render.wgsl has them
 const CAM_FLOATS = 104;
 
-// The shadows speed-up: each of the sun's views is drawn SHADOW_MARGIN wider and stays put until the
-// camera's target has wandered SHADOW_WANDER of its width from its center. The ground around the target
-// stays covered, and a moving camera seldom redraws them. The flow raises the ground by a few meters,
-// which only the finest view resolves: only that one follows it, at most every FLOW_SHADOW_MS. At most
-// one view is drawn again a frame; one that has to wait keeps the matrix it was drawn with, so its
-// lookups stay right, a frame or two out of date.
+// The shadows speed-up: each cascade is drawn SHADOW_MARGIN wider and stays put until the camera's target
+// has moved SHADOW_WANDER of its width from its center. The ground around the target stays covered, and a
+// moving camera seldom redraws them. The flow raises the ground by a few meters, which only the finest
+// cascade resolves: only that one follows it, at most every FLOW_SHADOW_MS. At most one cascade is redrawn
+// per frame; one that has to wait keeps the matrix it was drawn with, so its lookups stay right, a frame or
+// two out of date.
 const SHADOW_MARGIN = 1.25;
 const SHADOW_WANDER = 0.1;
 const FLOW_SHADOW_MS = 66;
 // The blocks speed-up: the overview in blocks of OV_BLOCK cells, each culled against the view, left out
 // where finer ground covers it, and drawn every 1, 2, 4, 8 or 16 cells: as coarse as keeps its height
-// within OV_TAU pixels of the full mesh and its cells under OV_CELL_PX pixels across. Tiny triangles
-// shade each pixel several times over. The sun's views get the blocks inside them, none coarser than
-// half their texel (which their lookups' offset covers).
+// within OV_TAU pixels of the full mesh and its cells under OV_CELL_PX pixels across. (Smaller triangles
+// would shade each pixel several times over.) The shadow cascades get the blocks inside them, at a step whose
+// heights are within half a texel (which the lookups' depth offset covers).
 const OV_BLOCK = 64;
 const OV_LEVELS = 5;
 const OV_TAU = 2;
@@ -131,19 +131,19 @@ export class Renderer {
   private depth: GPUTexture | null = null;
   private shadow: GPUTexture | null = null;
   private shadowLayers: GPUTextureView[] = [];
-  /** What each of the sun's views was last drawn for (it's drawn again only when that changes), and with. */
+  /** What each cascade was last drawn for (it's redrawn only when that changes), and with. */
   private drawnCasc: ({ m: Float32Array; texel: number; key: string } | null)[] = [null, null, null];
-  /** Where each of the sun's views stands, with the shadows speed-up. */
+  /** Where each cascade stands, with the shadows speed-up. */
   private anchors: ({ c: number[]; e: number } | null)[] = [null, null, null];
   private flowShadowAt = -1e9;
   private flowShadowKey = "-";
   /** The overview's blocks (the blocks speed-up), and the blocks each pass draws. */
   private ovBlocks: OvBlocks | null = null;
   private ovBlockBuf: GPUBuffer;
-  private ovInst = new Uint32Array(16384 * 4);
+  private ovInst = new Uint32Array(16384 * 4); // room for 16,384 blocks, four numbers each
   /** Bumped by every set*, so the page can tell when a frame would be the same as the last. */
   version = 0;
-  /** Set by draw() when something it put off (a sun's view still to draw again) needs another frame. */
+  /** Set by draw() when something it put off (a cascade still to redraw) needs another frame. */
   needsFrame = false;
   /** Bumped whenever the ground that casts shadows changes. */
   private geomVersion = 0;
@@ -339,9 +339,8 @@ export class Renderer {
     this.patchH = this.tex(1, 1, "r32float", new Float32Array([0]), 4);
     this.farH = this.tex(1, 1, "r32float", new Float32Array([0]), 4);
     this.nearH = this.tex(1, 1, "r32float", new Float32Array([0]), 4);
-    // one layer for each of the sun's views
-    const ss = tier.shadowSize > 0 ? tier.shadowSize : 1;
-    this.shadow = device.createTexture({ size: [ss, ss, CASCADES.length], format: "depth32float", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+    // one layer per cascade
+    this.shadow = device.createTexture({ size: [tier.shadowSize, tier.shadowSize, CASCADES.length], format: "depth32float", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
     this.shadowLayers = CASCADES.map((_, k) => this.shadow!.createView({ dimension: "2d", baseArrayLayer: k, arrayLayerCount: 1 }));
     this.bind2 = device.createBindGroup({
       layout: this.layout2,
@@ -404,7 +403,7 @@ export class Renderer {
     this.meshW = W;
     this.ov = { nx, ny, dx, step, on: true };
     this.ovBlocks?.index.destroy();
-    this.ovBlocks = this.tier.speed.blocks ? this.buildBlocks(z, nx, ny) : null;
+    this.ovBlocks = this.tier.speedups.blocks ? this.buildBlocks(z, nx, ny) : null;
     this.bind0 = null;
     this.geomVersion++;
   }
@@ -413,7 +412,6 @@ export class Renderer {
    * its mesh at that step lies from the full mesh at most (the greatest difference at the full mesh's
    * points, where two such meshes differ most); and the index lists of a block at each step. */
   private buildBlocks(z: Float32Array, nx: number, ny: number): OvBlocks {
-    const t0 = performance.now();
     const BS = OV_BLOCK, NL = OV_LEVELS;
     const nbx = Math.ceil((nx - 1) / BS), nby = Math.ceil((ny - 1) / BS);
     const H = (x: number, y: number) => z[Math.min(y, ny - 1) * nx + Math.min(x, nx - 1)];
@@ -473,12 +471,11 @@ export class Renderer {
     u16.set(idx);
     const index = this.device.createBuffer({ label: "overview block indices", size: u16.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
     this.device.queue.writeBuffer(index, 0, u16);
-    (window as unknown as { __blocksMs: number }).__blocksMs = performance.now() - t0;
     return { nbx, nby, err, hmin, hmax, first, count, index, lev: new Int8Array(nbk) };
   }
 
   /** Append the blocks to draw, grouped by step, to ``out`` (four numbers each), and give how many at
-   * each step. ``levelOf`` gives each block's level, or -1 to leave it out; ``tag`` (the sun's view) goes
+   * each step. ``levelOf`` gives each block's level, or -1 to leave it out; ``tag`` (the cascade) goes
    * in the step's high bits. */
   private selectBlocks(levelOf: (k: number, x0: number, x1: number, y0: number, y1: number, z0: number, z1: number) => number, tag: number, out: number[]): number[] {
     const B = this.ovBlocks!;
@@ -554,7 +551,7 @@ export class Renderer {
     this.bind0 = null;
   }
 
-  /** Canopy cover and tree height (0 to 1 of 50 m) on the overview grid; null for none. */
+  /** Canopy cover and tree height on the overview grid, 0 to 255 for 0 to 1 and 0 to 50 m; null for none. */
   setLand(cover: Uint8Array | null, height: Uint8Array | null, nx: number, ny: number) {
     this.version++;
     this.land.destroy();
@@ -653,11 +650,9 @@ export class Renderer {
   private lightMatrix(c: number[], extent: number): Float32Array {
     const L = normalize(this.sunDir);
     const f = [-L[0], -L[1], -L[2]];
-    let r = normalize(cross(f, [0, 1, 0]));
-    if (!isFinite(r[0])) r = [1, 0, 0];
+    const r = normalize(cross(f, [0, 1, 0])); // the sun is never straight overhead here
     const u = cross(r, f);
-    const size = this.tier.shadowSize || 1;
-    const texel = extent / size;
+    const texel = extent / this.tier.shadowSize;
     const cx = dot(c, r), cy = dot(c, u);
     const sx = Math.round(cx / texel) * texel - cx, sy = Math.round(cy / texel) * texel - cy;
     const cc = [c[0] + r[0] * sx + u[0] * sy, c[1] + r[1] * sx + u[1] * sy, c[2] + r[2] * sx + u[2] * sy];
@@ -676,15 +671,14 @@ export class Renderer {
     return mul(proj, view);
   }
 
-  /** The sun's views for this camera, with each one's texel (m). Their widths go in quarter-octave
+  /** The shadow cascades for this camera, with each one's texel (m). Their widths go in quarter-octave
    * steps, so the shadows' texels hold still while the camera zooms between steps, and their centers
    * are snapped to texels, so the shadows' edges hold still while it pans. */
   private cascades(v: View): { m: Float32Array; texel: number }[] {
-    const size = this.tier.shadowSize || 1;
+    const size = this.tier.shadowSize;
     return CASCADES.map(({ k, lo, hi }, i) => {
       const e = Math.min(hi, Math.max(lo, Math.pow(2, Math.ceil(Math.log2(k * v.dist) * 4) / 4)));
-      if (!this.tier.speed.shadows) return { m: this.lightMatrix(v.target, e), texel: e / size };
-      // wider, and left where it is until the target has wandered a tenth of its width
+      if (!this.tier.speedups.shadows) return { m: this.lightMatrix(v.target, e), texel: e / size };
       const eM = e * SHADOW_MARGIN;
       const a = this.anchors[i];
       if (!a || a.e !== eM || Math.hypot(v.target[0] - a.c[0], v.target[2] - a.c[2]) > SHADOW_WANDER * eM) this.anchors[i] = { c: [...v.target], e: eM };
@@ -716,7 +710,6 @@ export class Renderer {
       this.color = ms > 1 ? this.device.createTexture({ size: [w, h], format: this.format, sampleCount: ms, usage: GPUTextureUsage.RENDER_ATTACHMENT }) : null;
     }
     const realistic = s.colorMode === 0;
-    const shadowsOn = this.tier.shadowSize > 0;
     const cl = this.cloud;
     const cs = cl?.latest;
     const cloudOn = !!(cl && cl.geom && cl.field && cl.bedTex && cs && cs.box && s.cloudT !== null && realistic);
@@ -724,12 +717,10 @@ export class Renderer {
     const win = this.win;
     const near = this.near && this.ov.on ? this.near : null;
 
-    // Which of the sun's views are drawn again this frame: each when it moves or the ground under it
-    // changes (the flow raises the run's ground while it runs). With the shadows speed-up only the finest
-    // follows the flow, at most every FLOW_SHADOW_MS, and at most one is drawn a frame; one that waits
-    // keeps the matrix it was drawn with, for the lookups below.
-    const casc = shadowsOn ? this.cascades(v) : [];
-    const policy = this.tier.speed.shadows;
+    // Decide which cascades to redraw: each when it moves or the ground under it changes, within the limits
+    // of the shadows speed-up (see SHADOW_MARGIN). One that waits keeps the matrix it was drawn with.
+    const casc = this.cascades(v);
+    const policy = this.tier.speedups.shadows;
     const flowNow = win && s.flow && realistic ? `${s.simT}` : "-";
     let flowKey = flowNow;
     if (policy && flowNow !== "-") {
@@ -764,9 +755,9 @@ export class Renderer {
     cam.set(t ? [t.skyUp[0], t.skyUp[1], t.skyUp[2], 0] : [3, 3, 3, 0], 76);
     cam.set([v.right[0], v.right[1], v.right[2], v.tanX], 80);
     cam.set([v.up[0], v.up[1], v.up[2], v.tanY], 84);
-    cam.set([v.fwd[0], v.fwd[1], v.fwd[2], shadowsOn ? 1 : 0], 88);
+    cam.set([v.fwd[0], v.fwd[1], v.fwd[2], 0], 88);
     cam.set([realistic ? 1 : 0, s.showAreas ? 1 : 0, casc.length, 1 / (2 * LIGHT_D)], 92);
-    // each view's texel (m), and its depth offset: half a texel and 15 cm, in depth units
+    // each cascade's texel (m), and its depth offset: half a texel and 15 cm, in depth units
     casc.forEach((c, k) => {
       cam[96 + k] = c.texel;
       cam[100 + k] = (0.5 * c.texel + 0.15) / (2 * LIGHT_D);
@@ -781,11 +772,10 @@ export class Renderer {
     if (win) flags |= 4;
     if (s.over) flags |= 8;
     if (s.contourZ !== null) flags |= 16;
-    if (s.path) flags |= 32;
     if (this.landOn) flags |= 64;
     if (cloudOn) flags |= 256;
     if (near) flags |= 128;
-    if (this.tier.speed.noise) flags |= 512;
+    if (this.tier.speedups.noise) flags |= 512;
     u[0] = this.ov.nx;
     u[1] = this.ov.ny;
     f[2] = this.ov.dx;
@@ -819,9 +809,8 @@ export class Renderer {
     this.device.queue.writeBuffer(this.sceneBuf, 0, sc);
     this.ensureBind0();
 
-    // The overview's blocks (the blocks speed-up): which each pass draws, and at what step. The main
-    // pass's blocks are culled against the view and left out under finer ground; the sun's views get the
-    // blocks inside them. Never finer than the tier's own step.
+    // The overview's blocks (the blocks speed-up) for each pass, and the step of each. Every pass leaves out
+    // the blocks under finer ground and those outside its own view. Never finer than the tier's own step.
     const blocks = this.ovBlocks && this.ov.on ? this.ovBlocks : null;
     let mainCounts: number[] | null = null;
     const shadowCounts: (number[] | null)[] = [null, null, null];
@@ -831,7 +820,7 @@ export class Renderer {
       const minL = Math.round(Math.log2(Math.max(1, this.ov.step)));
       const covered = (x0: number, z0: number, x1: number, z1: number) =>
         (!!near && boxInside(near, x0, z0, x1, z1, this.ov.dx + 2 * near.dx)) || (!!win && boxInside(win, x0, z0, x1, z1, this.ov.dx + 2 * win.dx));
-      const K = h / (2 * v.tanY); // pixels a radian
+      const K = h / (2 * v.tanY); // pixels per radian
       const P = frustumPlanes(v.viewProj);
       const e = v.eye;
       mainCounts = this.selectBlocks((k, x0, x1, y0, y1, z0, z1) => {
@@ -874,8 +863,8 @@ export class Renderer {
       }
     };
 
-    // the sun's views; the view's number goes to the shaders as the instance (or in the blocks' step)
-    casc.forEach((c, k) => {
+    // the shadow cascades; a cascade's number goes to the shaders as the instance (or in the blocks' step)
+    casc.forEach((_, k) => {
       if (!redraw[k]) return;
       const sp = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: this.shadowLayers[k], depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "store" } });
       sp.setBindGroup(0, this.bind0!);
@@ -955,8 +944,6 @@ export class Renderer {
     f[0] = g.u0;
     f[1] = g.v0;
     f[2] = g.dx;
-    // the billows' rise or fall, filled in below
-    f[3] = 0;
     n[4] = g.nx;
     n[5] = g.ny;
     n[6] = this.tier.cloudSteps;
@@ -968,10 +955,9 @@ export class Renderer {
     f[12] = g.u0 + (j1 + 3) * g.dx;
     f[13] = st.maxTop + 1.8 * st.maxH + 20;
     f[14] = g.v0 + (i1 + 3) * g.dx;
-    // The billows ride at the flow's mean velocity, eased. They roll up over the top while the cloud's
-    // churning holds its snow up, and sink at the grains' fall (cloud.wgsl's W_FALL) as it lets go. Where
-    // they have got to is summed over the cloud's own time, so a change of speed moves them on smoothly;
-    // it goes to the shader modulo the noise's repeat (4 billows), which the sampler wraps anyway.
+    // The billows drift at the flow's mean velocity, eased. They rise at 1.5 m/s while turbulence holds the
+    // snow up, and sink at W_FALL (cloud.wgsl) once it has died. Their offsets are summed, so a change of speed
+    // never makes them jump, and wrapped at the noise's repeat of 4 billows.
     const k = 0.05;
     this.drift[0] += ((st.weight > 0 ? st.u : 0) - this.drift[0]) * k;
     this.drift[1] += ((st.weight > 0 ? st.v : 0) - this.drift[1]) * k;
@@ -1104,22 +1090,4 @@ function boxBlur(z: Float32Array, nx: number, ny: number, r: number): Float32Arr
 
 function dot(a: number[], b: number[]) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-function cross(a: number[], b: number[]) {
-  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-}
-function normalize(a: number[]) {
-  const l = Math.hypot(a[0], a[1], a[2]);
-  return [a[0] / l, a[1] / l, a[2] / l];
-}
-function mul(p: number[], v: number[]): Float32Array {
-  const out = new Float32Array(16);
-  for (let c = 0; c < 4; c++) {
-    for (let r = 0; r < 4; r++) {
-      let s = 0;
-      for (let k = 0; k < 4; k++) s += p[k * 4 + r] * v[c * 4 + k];
-      out[c * 4 + r] = s;
-    }
-  }
-  return out;
 }

@@ -1,13 +1,12 @@
-// Made-up slopes: no real mountain, so nothing on them says anything about any real place.
+// Two synthetic terrains, for runs on simple shapes. They represent no real place.
 
 export interface Synth {
-  key: string;
   name: string;
   nx: number;
   ny: number;
   dx: number;
   z: Float32Array;
-  start: [number, number]; // a good first slab (u, v in meters)
+  start: [number, number]; // where the checks put the slab (u, v in meters)
 }
 
 function smoothstep(a: number, b: number, x: number) {
@@ -33,7 +32,7 @@ export function cone(): Synth {
       z[i * nx + j] = h;
     }
   }
-  return { key: "cone", name: "A cone with gullies", nx, ny, dx, z, start: [cx * dx + 700, cy * dx - 650] };
+  return { name: "A cone with gullies", nx, ny, dx, z, start: [cx * dx + 700, cy * dx - 650] };
 }
 
 /** One long gully on a 35 degree face that runs out onto a near-flat valley floor. */
@@ -55,9 +54,9 @@ export function gully(): Synth {
       const x = (j + 0.5 - nx / 2) * dx;
       const channel = 38 * Math.exp(-((x / 110) ** 2)) * (1 - smoothstep(3000, 4400, s));
       const ribs = 9 * Math.cos(x / 160) * (1 - smoothstep(2600, 3400, s));
-      const valley = 0.00004 * x * x; // a little rise to the sides
+      const valley = 0.00004 * x * x; // rises 160 m toward each side
       z[i * nx + j] = prof[i] - channel + ribs + valley + 2 * Math.sin(s / 55 + x / 80);
     }
   }
-  return { key: "gully", name: "A gully onto a flat", nx, ny, dx, z, start: [(nx / 2) * dx, 400] };
+  return { name: "A gully onto a flat", nx, ny, dx, z, start: [(nx / 2) * dx, 400] };
 }
