@@ -9,7 +9,7 @@
 // Each time step is five dispatches: rhs1, adv1, stage2, finish, ring. Every kernel but ring checks
 // running() first, so the page can queue more steps than it needs: the extra ones do nothing
 // once the clock reaches P.t_target or the run has stopped. ring only clears the window's edge
-// cells, so repeating it changes nothing. The clock lives here; the page only reads it back a
+// cells, so repeating it changes nothing. The clock is kept here; the page reads it back a
 // frame or two late.
 //
 // The page builds two modules from this text: in one, SRC is U (the state); in the other, U1

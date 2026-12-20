@@ -14,7 +14,7 @@ friction lets it fall 9% too far. Treat distances as plausible, not accurate.
 On long slopes steeper than the friction angle, the Voellmy law lets a thin sheet slide on at a few meters per second. 441
 of the 10,668 runs were still moving at 600 s. Their reach and duration are cut off by the time limit.
 
-### The whole release area lets go at once
+### The whole release area releases at once
 
 Each slab has one thickness and fills its release area. Release areas come from the terrain and the tree cover, so they
 ignore where snow would really gather, and real avalanches often start in part of a slope or across several.

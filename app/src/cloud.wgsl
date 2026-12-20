@@ -14,7 +14,7 @@
 // itself picks up nothing). Each place can give at most a nominal layer of new snow, the same
 // everywhere but on cliffs, since there is no map of the snow cover. Entrainment of the snow cover is
 // what keeps real powder clouds dense as they take in air (Issler 1998; Turnbull and McElwaine 2007).
-// The coupling is one way: the solver never feels the cloud, so its numbers are the same with or
+// The coupling is one way: the cloud never changes the solver, whose numbers are the same with or
 // without it. The cloud hasn't been checked against any measured avalanche.
 //
 // State per cell: m, the cloud's mass per area over the air's density (m); phi, the ice per area (m);

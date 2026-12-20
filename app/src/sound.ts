@@ -159,7 +159,7 @@ export class Sound {
     if (!this.playing || this.ended || !(s.p > 0)) return;
     const h = this.hist;
     if (h.length && s.t <= h[h.length - 1].t) return;
-    // the slab at rest, where it lets go
+    // the slab at rest, where it releases
     if (!h.length && s.t > 0) h.push({ ...s, t: 0, p: 0, speed: 0 });
     h.push(s);
   }
